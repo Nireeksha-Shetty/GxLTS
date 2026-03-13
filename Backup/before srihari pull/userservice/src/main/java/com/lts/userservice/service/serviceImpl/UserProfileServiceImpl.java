@@ -1,0 +1,657 @@
+package com.lts.userservice.service.serviceImpl;
+
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.Month;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.reactive.function.client.WebClient;
+
+import com.lts.userservice.domain.ApprovingAuthorities;
+import com.lts.userservice.domain.LeaveBalance;
+import com.lts.userservice.domain.MenuRole;
+import com.lts.userservice.domain.Role;
+import com.lts.userservice.domain.SwipeInDetails;
+import com.lts.userservice.domain.UserProfile;
+import com.lts.userservice.domain.UserRole;
+import com.lts.userservice.modal.MenuVO;
+import com.lts.userservice.modal.UserProfileVO;
+import com.lts.userservice.repository.ApprovingAuthoritiesRepository;
+import com.lts.userservice.repository.LeaveBalanceRepository;
+import com.lts.userservice.repository.RoleRepository;
+import com.lts.userservice.repository.SwipeInDetailsRepository;
+import com.lts.userservice.repository.UserProfileRepository;
+import com.lts.userservice.repository.UserRoleRepository;
+import com.lts.userservice.responseModal.LeaveTypeVO;
+import com.lts.userservice.service.UserProfileService;
+import com.lts.userservice.service.swipeInDetailsService;
+import com.lts.userservice.utils.mapper.CommonMapper;
+
+import io.netty.util.concurrent.ScheduledFuture;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.util.function.Tuple2;
+
+@Service
+public class UserProfileServiceImpl implements UserProfileService {
+
+	private final WebClient.Builder webClientBuilder;
+
+	@Autowired
+	public UserProfileServiceImpl(WebClient.Builder webClientBuilder) {
+		this.webClientBuilder = webClientBuilder;
+	}
+
+	private volatile boolean shouldStop = false;
+
+	private ScheduledFuture<?> scheduledTask;
+
+	@Autowired
+	UserProfileRepository userProfileRepository;
+
+	@Autowired
+	RoleRepository roleRepository;
+
+	@Autowired
+	UserRoleRepository userRoleRepository;
+
+	@Autowired
+	ApprovingAuthoritiesRepository approvingAuthoritiesRepository;
+
+	@Autowired
+	swipeInDetailsService swipeInDetailsService;
+
+	@Autowired
+	LeaveBalanceRepository leaveBalanceRepository;
+
+	@Autowired
+	SwipeInDetailsRepository swipeInDetailsRepository;
+
+	@Autowired
+	CommonMapper commonMapper;
+
+	static final Logger log = LogManager.getLogger(UserProfileServiceImpl.class);
+
+	public Mono<UserProfileVO> getUserProfileByUserName(String userName) {
+		return userProfileRepository.findByUsername(userName).flatMap(user -> {
+			Flux<UserRole> userRole = userRoleRepository.findByFkUserId(user.getId());
+			Flux<Role> roles = userRole.flatMap(userRoles -> roleRepository.findById(userRoles.getFkRoleId()));
+			return roles.collectList().map(roleList -> {
+				user.setUserRole(Flux.fromIterable(roleList));
+				UserProfileVO userProfileVO = commonMapper.mapToUserProfileVO(user);
+				return userProfileVO;
+			});
+		});
+	}
+
+	@Override
+	public Flux<UserProfileVO> getApprovingManagerByUserName(String userName) {
+		return userProfileRepository.findByUsername(userName).flatMapMany(user -> {
+			return approvingAuthoritiesRepository.findByUserId(user.getId()).flatMap(approvingAuthority -> {
+				return userProfileRepository.findById(approvingAuthority.getManagerId())
+						.map(managerUser -> commonMapper.mapToUserProfileVO(managerUser));
+			});
+		});
+	}
+
+	@Override
+	public Flux<UserProfileVO> getApprovingDepartmentHeadByUserName(String userName) {
+		return userProfileRepository.findByUsername(userName).flatMapMany(user -> {
+			return approvingAuthoritiesRepository.findByUserId(user.getId()).flatMap(approvingAuthority -> {
+				return userProfileRepository.findById(approvingAuthority.getDepartmentHeadId())
+						.map(managerUser -> commonMapper.mapToUserProfileVO(managerUser));
+			});
+		});
+	}
+
+	@Override
+	public Mono<UserProfileVO> getUserProfileByEmpCode(String empCode) {
+		return userProfileRepository.findByEmpCode(empCode)
+				.flatMap(user -> Mono.just(commonMapper.mapToUserProfileVO(user)));
+	}
+
+	@Override
+	public Mono<UserProfileVO> getUserProfileByUserId(Integer userId) {
+		return userProfileRepository.findById(userId).flatMap(user -> Mono.just(commonMapper.mapToUserProfileVO(user)));
+	}
+
+	@Scheduled(cron = "0 0 * * * *")
+	public void updateEmployeeLeaveBalancePeriodically() {
+		Mono.delay(Duration.ofMillis(0)).flatMap(delay -> {
+			return updateEmployeeLeaveBalance();
+		}).subscribe();
+	}
+
+	public Mono<Void> updateEmployeeLeaveBalance() {
+		Flux<UserProfile> users = userProfileRepository.findAll();
+		Flux<LeaveTypeVO> leaveTypes = webClientBuilder.build().get().uri("http://localhost:8082/leave/getAllLeaveType")
+				.retrieve().bodyToFlux(LeaveTypeVO.class);
+		return users.flatMapSequential(user -> {
+			return leaveTypes.flatMapSequential(leaveType -> {
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(user.getId(), leaveType.getId())
+						.switchIfEmpty(Mono.just(new LeaveBalance())).flatMap(leaveBalance -> {
+							if (leaveBalance.getId() == null) {
+								LeaveBalance newLeaveBalance = new LeaveBalance();
+								newLeaveBalance.setUserId(user.getId());
+								newLeaveBalance.setLeaveTypeId(leaveType.getId());
+								return leaveBalanceRepository.save(newLeaveBalance)
+										.then(updateLeaveBalanceBasedOnType(user.getId(), leaveType.getId()));
+							} else {
+								return updateLeaveBalanceBasedOnType(user.getId(), leaveType.getId());
+							}
+						});
+			});
+		}).then();
+	}
+
+	public Mono<Void> updateLeaveBalanceBasedOnType(Integer userId, Integer leaveTypeId) {
+		switch (leaveTypeId) {
+		case 1:
+			return updateEarnedLeaveBalance(userId, leaveTypeId);
+		case 2:
+			return updateCLMLBalance(userId, leaveTypeId);
+		case 3:
+			return updateCLMLBalance(userId, leaveTypeId);
+		default:
+			return Mono.empty();
+		}
+
+	}
+
+	public Mono<Void> updateEarnedLeaveBalance(Integer userId, Integer leaveTypeId) {
+		LocalDate currentDate = LocalDate.now();
+		LocalDate endOfMonth = currentDate.withDayOfMonth(currentDate.lengthOfMonth());
+		if (currentDate.equals(endOfMonth)) {
+			return userProfileRepository.findById(userId).flatMap(user -> {
+				LocalDate joiningDate = user.getJoiningDate();
+				long months = ChronoUnit.MONTHS.between(joiningDate.withDayOfMonth(1), currentDate.withDayOfMonth(1));
+				AtomicInteger balance = new AtomicInteger(0);
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+					int currentBalance = Optional.ofNullable(leaveBalance.getBalance()).orElse(0);
+					return swipeInDetailsService
+							.getSwipeInDetailsForUserMonth(userId, currentDate.withDayOfMonth(1), endOfMonth)
+							.collectList().map(swipeInDetails -> {
+								long daysPresent = swipeInDetails.stream().filter(
+										details -> isTotalInTimeHoursGreaterThanOrEqual(details.getTotalInTimeHours(),
+												4))
+										.count();
+								if (daysPresent >= 15) {
+									balance.incrementAndGet();
+								}
+								int updatedBalance = currentBalance + balance.get();
+								leaveBalance.setBalance(updatedBalance);
+								return leaveBalance;
+							});
+				}).flatMap(updatedLeaveBalance -> leaveBalanceRepository.save(updatedLeaveBalance)).then();
+			});
+		} else {
+			return Mono.empty();
+		}
+	}
+
+	private boolean isTotalInTimeHoursGreaterThanOrEqual(LocalTime totalInTime, int thresholdHours) {
+		int totalMinutes = totalInTime.getHour() * 60 + totalInTime.getMinute();
+		return totalMinutes >= thresholdHours * 60;
+	}
+
+	public Mono<Void> updateCLMLBalance(Integer userId, Integer leaveTypeId) {
+		LocalDate currentDate = LocalDate.now();
+		return userProfileRepository.findById(userId).flatMap(user -> {
+			LocalDate joiningDate = user.getJoiningDate();
+			int currentYear = currentDate.getYear();
+			LocalDate lastDayOfYear = currentDate.withMonth(12).withDayOfMonth(31);
+			long months = ChronoUnit.MONTHS.between(joiningDate.withDayOfMonth(1), lastDayOfYear);
+			return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+				int balance = Optional.ofNullable(leaveBalance.getBalance()).orElse(0);
+				if (joiningDate.getYear() == currentYear) {
+					if (currentDate.getDayOfMonth() == 1 && currentDate.getMonth() == Month.JANUARY) {
+						balance = 6;
+					}
+				}
+				leaveBalance.setBalance(balance);
+				return leaveBalanceRepository.save(leaveBalance).then();
+			});
+		}).then();
+	}
+
+	@Scheduled(cron = "0 0 * * * *")
+	public Mono<Void> updateCLBalancePeriodically() {
+		if (shouldStop) {
+			if (scheduledTask != null) {
+				scheduledTask.cancel(false);
+			}
+			return Mono.empty();
+		}
+		Mono.delay(Duration.ofMillis(0)).flatMap(delay -> {
+			return updateCLBalance();
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> updateCLBalance() {
+		Flux<UserProfile> users = userProfileRepository.findAll();
+		Flux<LeaveTypeVO> leaveTypes = webClientBuilder.build().get().uri("http://localhost:8082/leave/getAllLeaveType")
+				.retrieve().bodyToFlux(LeaveTypeVO.class);
+		return users.flatMapSequential(user -> {
+			return leaveTypes.flatMapSequential(leaveType -> {
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(user.getId(), leaveType.getId())
+						.switchIfEmpty(Mono.just(new LeaveBalance())).flatMap(leaveBalance -> {
+							if (leaveBalance.getId() != null && leaveBalance.getLeaveTypeId() == 3) {
+								return updateCLForInitialYear(user.getId(), leaveType.getId());
+							}
+							return Mono.empty();
+						});
+			});
+		}).then();
+	}
+
+	public Mono<Void> updateCLForInitialYear(Integer userId, Integer leaveTypeId) {
+		LocalDate currentDate = LocalDate.now();
+		userProfileRepository.findById(userId).flatMap(user -> {
+			LocalDate joiningDate = user.getJoiningDate();
+			int currentYear = currentDate.getYear();
+			LocalDate lastDayOfYear = currentDate.withMonth(12).withDayOfMonth(31);
+			long months = ChronoUnit.MONTHS.between(joiningDate.withDayOfMonth(1), lastDayOfYear);
+			return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+				int balance = Optional.ofNullable(leaveBalance.getBalance()).orElse(0);
+				if (joiningDate.getYear() == currentYear) {
+					if (months % 2 == 0) {
+						balance = (int) (months / 2);
+					} else {
+						balance = (int) (months / 2) + 1;
+					}
+				}
+				leaveBalance.setBalance(balance);
+				return saveCLLeaveBalance(leaveBalance);
+			});
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> saveCLLeaveBalance(LeaveBalance leaveBalance) {
+		return leaveBalanceRepository.save(leaveBalance).doOnSuccess(savedBalance -> {
+			if (savedBalance != null) {
+				shouldStop = true;
+			}
+		}).then();
+	}
+
+	@Scheduled(cron = "0 0 * * * *")
+	public Mono<Void> updateMLBalancePeriodically() {
+		if (shouldStop) {
+			if (scheduledTask != null) {
+				scheduledTask.cancel(false);
+			}
+			return Mono.empty();
+		}
+		Mono.delay(Duration.ofMillis(0)).flatMap(delay -> {
+			return updateCLBalance();
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> updateMLBalance() {
+		Flux<UserProfile> users = userProfileRepository.findAll();
+		Flux<LeaveTypeVO> leaveTypes = webClientBuilder.build().get().uri("http://localhost:8082/leave/getAllLeaveType")
+				.retrieve().bodyToFlux(LeaveTypeVO.class);
+
+		return users.flatMapSequential(user -> {
+			return leaveTypes.flatMapSequential(leaveType -> {
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(user.getId(), leaveType.getId())
+						.switchIfEmpty(Mono.just(new LeaveBalance())).flatMap(leaveBalance -> {
+							if (leaveBalance.getId() != null && leaveBalance.getLeaveTypeId() == 2) {
+								return updateMLForInitialYear(user.getId(), leaveType.getId());
+							}
+							return Mono.empty();
+						});
+			});
+		}).then();
+	}
+
+	public Mono<Void> updateMLForInitialYear(Integer userId, Integer leaveTypeId) {
+		LocalDate currentDate = LocalDate.now();
+		userProfileRepository.findById(userId).flatMap(user -> {
+			LocalDate joiningDate = user.getJoiningDate();
+			int currentYear = currentDate.getYear();
+			LocalDate lastDayOfYear = currentDate.withMonth(12).withDayOfMonth(31);
+			long months = ChronoUnit.MONTHS.between(joiningDate.withDayOfMonth(1), lastDayOfYear);
+			return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+				int balance = Optional.ofNullable(leaveBalance.getBalance()).orElse(0);
+				if (joiningDate.getYear() == currentYear) {
+					if (months % 2 == 0) {
+						balance = (int) (months / 2);
+					} else {
+						balance = (int) (months / 2) + 1;
+					}
+				}
+				leaveBalance.setBalance(balance);
+				return saveCLLeaveBalance(leaveBalance);
+			});
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> saveMLLeaveBalance(LeaveBalance leaveBalance) {
+		return leaveBalanceRepository.save(leaveBalance).doOnSuccess(savedBalance -> {
+			if (savedBalance != null) {
+				shouldStop = true;
+			}
+		}).then();
+	}
+
+	@Scheduled(cron = "0 0 * * * *")
+	public Mono<Object> updateEmployeeMarriageLeaveBalancePeriodically() {
+		if (shouldStop) {
+			if (scheduledTask != null) {
+				scheduledTask.cancel(false);
+			}
+			return Mono.empty();
+		}
+		Mono.delay(Duration.ofMillis(0)).flatMap(delay -> {
+			return updateEmployeeMarriageLeaveBalance();
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> updateEmployeeMarriageLeaveBalance() {
+		Flux<UserProfile> users = userProfileRepository.findAll();
+		Flux<LeaveTypeVO> leaveTypes = webClientBuilder.build().get().uri("http://localhost:8082/leave/getAllLeaveType")
+				.retrieve().bodyToFlux(LeaveTypeVO.class);
+		return users.flatMapSequential(user -> {
+			return leaveTypes.flatMapSequential(leaveType -> {
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(user.getId(), leaveType.getId())
+						.switchIfEmpty(Mono.just(new LeaveBalance())).flatMap(leaveBalance -> {
+							if (leaveBalance.getId() != null && leaveBalance.getLeaveTypeId() == 5) {
+								return updateMarriageLeaveForAYear(user.getId(), leaveType.getId());
+							}
+							return Mono.empty();
+						});
+			});
+		}).then();
+	}
+
+	public Mono<Void> updateMarriageLeaveForAYear(Integer userId, Integer leaveTypeId) {
+		return userProfileRepository.findById(userId).flatMap(user -> {
+			LocalDate joiningDate = user.getJoiningDate();
+			LocalDate currentDate = LocalDate.now();
+			long daysSinceJoining = ChronoUnit.DAYS.between(joiningDate, currentDate);
+			if (daysSinceJoining >= 365) {
+				int maternityLeaveDays = 3;
+				return updateAndSaveMarriageLeaveBalance(userId, leaveTypeId, maternityLeaveDays);
+			} else {
+				return Mono.empty();
+			}
+		}).then();
+	}
+
+	private Mono<Void> updateAndSaveMarriageLeaveBalance(Integer userId, Integer leaveTypeId, int newBalance) {
+		return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+			leaveBalance.setBalance(newBalance);
+			return leaveBalanceRepository.save(leaveBalance).doOnSuccess(savedBalance -> {
+				if (savedBalance != null) {
+					shouldStop = true;
+				}
+			}).then();
+		});
+	}
+
+	@Scheduled(cron = "0 0 * * * *")
+	public Mono<Object> updateEmployeePaternityLeaveBalancePeriodically() {
+		if (shouldStop) {
+			if (scheduledTask != null) {
+				scheduledTask.cancel(false);
+			}
+			return Mono.empty();
+		}
+		Mono.delay(Duration.ofMillis(0)).flatMap(delay -> {
+			return updateEmployeePaternityLeaveBalance();
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> updateEmployeePaternityLeaveBalance() {
+		Flux<UserProfile> users = userProfileRepository.findAll();
+		Flux<LeaveTypeVO> leaveTypes = webClientBuilder.build().get().uri("http://localhost:8082/leave/getAllLeaveType")
+				.retrieve().bodyToFlux(LeaveTypeVO.class);
+		return users.flatMapSequential(user -> {
+			return leaveTypes.flatMapSequential(leaveType -> {
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(user.getId(), leaveType.getId())
+						.switchIfEmpty(Mono.just(new LeaveBalance())).flatMap(leaveBalance -> {
+							if (leaveBalance.getId() != null && leaveBalance.getLeaveTypeId() == 11) {
+								return updatePaternityLeaveForAYear(user.getId(), leaveType.getId());
+							}
+							return Mono.empty();
+						});
+			});
+		}).then();
+	}
+
+	public Mono<Void> updatePaternityLeaveForAYear(Integer userId, Integer leaveTypeId) {
+		return userProfileRepository.findById(userId).flatMap(user -> {
+			LocalDate joiningDate = user.getJoiningDate();
+			LocalDate currentDate = LocalDate.now();
+			long daysSinceJoining = ChronoUnit.DAYS.between(joiningDate, currentDate);
+			if (daysSinceJoining >= 365) {
+				int paternityLeaveDays = 3;
+				return updateAndSavePaternityLeaveBalance(userId, leaveTypeId, paternityLeaveDays);
+			} else {
+				return Mono.empty();
+			}
+		}).then();
+	}
+
+	private Mono<Void> updateAndSavePaternityLeaveBalance(Integer userId, Integer leaveTypeId, int newBalance) {
+		return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+			leaveBalance.setBalance(newBalance);
+			return leaveBalanceRepository.save(leaveBalance).doOnSuccess(savedBalance -> {
+				if (savedBalance != null) {
+					shouldStop = true;
+				}
+			}).then();
+		});
+	}
+
+	@Scheduled(cron = "0 0 * * * *")
+	public Mono<Object> updateEmployeeBerevementLeaveBalancePeriodically() {
+		if (shouldStop) {
+			if (scheduledTask != null) {
+				scheduledTask.cancel(false);
+			}
+			return Mono.empty();
+		}
+		Mono.delay(Duration.ofMillis(0)).flatMap(delay -> {
+			return updateEmployeeBerevementLeaveBalance();
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> updateEmployeeBerevementLeaveBalance() {
+		Flux<UserProfile> users = userProfileRepository.findAll();
+		Flux<LeaveTypeVO> leaveTypes = webClientBuilder.build().get().uri("http://localhost:8082/leave/getAllLeaveType")
+				.retrieve().bodyToFlux(LeaveTypeVO.class);
+		return users.flatMapSequential(user -> {
+			return leaveTypes.flatMapSequential(leaveType -> {
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(user.getId(), leaveType.getId())
+						.switchIfEmpty(Mono.just(new LeaveBalance())).flatMap(leaveBalance -> {
+							if (leaveBalance.getId() != null && leaveBalance.getLeaveTypeId() == 6) {
+								return updateBerevementLeaveForAYear(user.getId(), leaveType.getId());
+							}
+							return Mono.empty();
+						});
+			});
+		}).then();
+	}
+
+	public Mono<Void> updateBerevementLeaveForAYear(Integer userId, Integer leaveTypeId) {
+		return userProfileRepository.findById(userId).flatMap(user -> {
+			LocalDate joiningDate = user.getJoiningDate();
+			LocalDate currentDate = LocalDate.now();
+			long daysSinceJoining = ChronoUnit.DAYS.between(joiningDate, currentDate);
+			if (daysSinceJoining >= 365) {
+				int berevementLeaveDays = 3;
+				return updateAndSaveBerevementLeaveBalance(userId, leaveTypeId, berevementLeaveDays);
+			} else {
+				return Mono.empty();
+			}
+		}).then();
+	}
+
+	private Mono<Void> updateAndSaveBerevementLeaveBalance(Integer userId, Integer leaveTypeId, int newBalance) {
+		return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+			leaveBalance.setBalance(newBalance);
+			return leaveBalanceRepository.save(leaveBalance).doOnSuccess(savedBalance -> {
+				if (savedBalance != null) {
+					shouldStop = true;
+				}
+			}).then();
+		});
+	}
+
+	@Scheduled(cron = "0 0 * * * *")
+	public Mono<Object> updateEmployeeMaternityLeaveBalancePeriodically() {
+		if (shouldStop) {
+			if (scheduledTask != null) {
+				scheduledTask.cancel(false);
+			}
+			return Mono.empty();
+		}
+		Mono.delay(Duration.ofMillis(0)).flatMap(delay -> {
+			return updateEmployeeMaternityLeaveBalance();
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> updateEmployeeMaternityLeaveBalance() {
+		Flux<UserProfile> users = userProfileRepository.findAll();
+		Flux<LeaveTypeVO> leaveTypes = webClientBuilder.build().get().uri("http://localhost:8082/leave/getAllLeaveType")
+				.retrieve().bodyToFlux(LeaveTypeVO.class);
+		return users.flatMapSequential(user -> {
+			return leaveTypes.flatMapSequential(leaveType -> {
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(user.getId(), leaveType.getId())
+						.switchIfEmpty(Mono.just(new LeaveBalance())).flatMap(leaveBalance -> {
+							if (leaveBalance.getId() != null && leaveBalance.getLeaveTypeId() == 7) {
+								return updateMaternityLeaveForAYear(user.getId(), leaveType.getId());
+							}
+							return Mono.empty();
+						});
+			});
+		}).then();
+	}
+
+	public Mono<Void> updateMaternityLeaveForAYear(Integer userId, Integer leaveTypeId) {
+		return userProfileRepository.findById(userId).flatMap(user -> {
+			LocalDate joiningDate = user.getJoiningDate();
+			LocalDate currentDate = LocalDate.now();
+			long daysSinceJoining = ChronoUnit.DAYS.between(joiningDate, currentDate);
+			if (daysSinceJoining >= 365) {
+				int maternityLeaveDays = 182;
+				return updateAndSaveMaternityLeaveBalance(userId, leaveTypeId, maternityLeaveDays);
+			} else {
+				return Mono.empty();
+			}
+		}).then();
+	}
+
+	private Mono<Void> updateAndSaveMaternityLeaveBalance(Integer userId, Integer leaveTypeId, int newBalance) {
+		return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+			leaveBalance.setBalance(newBalance);
+			return leaveBalanceRepository.save(leaveBalance).doOnSuccess(savedBalance -> {
+				if (savedBalance != null) {
+					shouldStop = true;
+				}
+			}).then();
+		});
+	}
+
+	@Scheduled(cron = "0 0 * * * *")
+	public Mono<Object> updateEmployeeMiscarriageLeaveBalancePeriodically() {
+		if (shouldStop) {
+			if (scheduledTask != null) {
+				scheduledTask.cancel(false);
+			}
+			return Mono.empty();
+		}
+		Mono.delay(Duration.ofMillis(0)).flatMap(delay -> {
+			return updateEmployeeMiscarriageLeaveBalance();
+		}).subscribe();
+		return Mono.empty();
+	}
+
+	public Mono<Void> updateEmployeeMiscarriageLeaveBalance() {
+		Flux<UserProfile> users = userProfileRepository.findAll();
+		Flux<LeaveTypeVO> leaveTypes = webClientBuilder.build().get().uri("http://localhost:8082/leave/getAllLeaveType")
+				.retrieve().bodyToFlux(LeaveTypeVO.class);
+		return users.flatMapSequential(user -> {
+			return leaveTypes.flatMapSequential(leaveType -> {
+				return leaveBalanceRepository.findByUserIdAndLeaveTypeId(user.getId(), leaveType.getId())
+						.switchIfEmpty(Mono.just(new LeaveBalance())).flatMap(leaveBalance -> {
+							if (leaveBalance.getId() != null && leaveBalance.getLeaveTypeId() == 8) {
+								return updateMiscarriageLeaveForAYear(user.getId(), leaveType.getId());
+							}
+							return Mono.empty();
+						});
+			});
+		}).then();
+	}
+
+	public Mono<Void> updateMiscarriageLeaveForAYear(Integer userId, Integer leaveTypeId) {
+		return userProfileRepository.findById(userId).flatMap(user -> {
+			LocalDate joiningDate = user.getJoiningDate();
+			LocalDate currentDate = LocalDate.now();
+			long daysSinceJoining = ChronoUnit.DAYS.between(joiningDate, currentDate);
+			if (daysSinceJoining >= 365) {
+				int miscarriageLeaveDays = 42;
+				return updateAndSaveMiscarriageLeaveBalance(userId, leaveTypeId, miscarriageLeaveDays);
+			} else {
+				return Mono.empty();
+			}
+		}).then();
+	}
+
+	private Mono<Void> updateAndSaveMiscarriageLeaveBalance(Integer userId, Integer leaveTypeId, int newBalance) {
+		return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+			leaveBalance.setBalance(newBalance);
+			return leaveBalanceRepository.save(leaveBalance).doOnSuccess(savedBalance -> {
+				if (savedBalance != null) {
+					shouldStop = true;
+				}
+			}).then();
+		});
+	}
+
+	@Override
+	public Mono<Void> AddEmployeeLeaveBalance(Integer userId, Integer leaveTypeId) {
+		return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+			int balance = leaveBalance.getBalance();
+			int newBalance = balance + 1;
+			leaveBalance.setBalance(newBalance);
+			return leaveBalanceRepository.save(leaveBalance).then();
+		});
+	}
+
+	@Override
+	public Mono<Void> DeductEmployeeLeaveBalance(Integer userId, Integer leaveTypeId) {
+		System.out.println(userId + leaveTypeId);
+		return leaveBalanceRepository.findByUserIdAndLeaveTypeId(userId, leaveTypeId).flatMap(leaveBalance -> {
+			System.out.println(leaveBalance.getBalance());
+			int balance = leaveBalance.getBalance();
+			int newBalance = balance - 1;
+			leaveBalance.setBalance(newBalance);
+			return leaveBalanceRepository.save(leaveBalance).then();
+		});
+	}
+
+}

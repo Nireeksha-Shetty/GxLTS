@@ -1,0 +1,1597 @@
+package com.galaxe.lts.LeaveService.serviceImpl;
+
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.List;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.WebClient;
+
+import com.galaxe.lts.LeaveService.LeaveServiceApplication;
+import com.galaxe.lts.LeaveService.common.utils.Constants;
+import com.galaxe.lts.LeaveService.domain.LeaveHistoryVO;
+import com.galaxe.lts.LeaveService.domain.LeaveStatusVO;
+import com.galaxe.lts.LeaveService.domain.LeaveSubCategoryMasterVO;
+import com.galaxe.lts.LeaveService.domain.NegetiveLeaveConfigVO;
+import com.galaxe.lts.LeaveService.domain.SystemConfigVO;
+import com.galaxe.lts.LeaveService.entity.LeaveAllocation;
+import com.galaxe.lts.LeaveService.entity.LeaveCategoryMaster;
+import com.galaxe.lts.LeaveService.entity.LeaveHistory;
+import com.galaxe.lts.LeaveService.entity.LeaveLimit;
+import com.galaxe.lts.LeaveService.entity.LeaveStatus;
+import com.galaxe.lts.LeaveService.entity.LeaveSubCategoryMaster;
+import com.galaxe.lts.LeaveService.entity.NegetiveLeaveConfig;
+import com.galaxe.lts.LeaveService.entity.StatusMaster;
+import com.galaxe.lts.LeaveService.entity.SystemConfig;
+import com.galaxe.lts.LeaveService.repository.LeaveAllocationRepository;
+import com.galaxe.lts.LeaveService.repository.LeaveBalanceRepository;
+import com.galaxe.lts.LeaveService.repository.LeaveHistoryRepository;
+import com.galaxe.lts.LeaveService.repository.LeaveLimitRepository;
+import com.galaxe.lts.LeaveService.repository.LeaveStatusRepository;
+import com.galaxe.lts.LeaveService.repository.LeaveSubCategoryMasterRepository;
+import com.galaxe.lts.LeaveService.repository.NegetiveLeaveConfigRepository;
+import com.galaxe.lts.LeaveService.repository.StatusMasterRepository;
+import com.galaxe.lts.LeaveService.repository.SystemConfigRepository;
+import com.galaxe.lts.LeaveService.responseModal.HolidayResponse;
+import com.galaxe.lts.LeaveService.responseModal.HolidayVO;
+import com.galaxe.lts.LeaveService.responseModal.LeaveDeductionMessage;
+import com.galaxe.lts.LeaveService.responseModal.RoleResponse;
+import com.galaxe.lts.LeaveService.responseModal.RoleVO;
+import com.galaxe.lts.LeaveService.responseModal.UserProfileVO;
+import com.galaxe.lts.LeaveService.responseModal.UserResponse;
+import com.galaxe.lts.LeaveService.service.LeaveHistoryService;
+import com.galaxe.lts.LeaveService.service.LeaveLimitService;
+import com.galaxe.lts.LeaveService.utils.mapper.CommonMapper;
+
+import ch.qos.logback.core.status.StatusManager;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
+@Service
+public class LeaveHistoryServiceImpl implements LeaveHistoryService {
+
+	private final static Logger LOGGER = LoggerFactory.getLogger(LeaveServiceApplication.class);
+
+	@Autowired
+	private WebClient.Builder webClientBuilder;
+
+	@Autowired
+	LeaveSubCategoryMasterRepository leaveSubCategoryMasterRepository;
+
+	@Autowired
+	LeaveHistoryRepository leaveHistoryRepository;
+
+	@Autowired
+	LeaveStatusRepository leaveStatusRepository;
+
+	@Autowired
+	StatusMasterRepository statusMasterRepository;
+
+	@Autowired
+	LeaveBalanceRepository leaveBalanceRepository;
+
+	@Autowired
+	LeaveAllocationRepository leaveAllocationRepository;
+
+	@Autowired
+	LeaveLimitRepository leaveLimitRepository;
+
+	@Autowired
+	SystemConfigRepository systemConfigRepository;
+
+	@Autowired
+	NegetiveLeaveConfigRepository negetiveLeaveConfigRepository;
+
+	@Autowired
+	CommonMapper commonMapper;
+
+	@Override
+	public Mono<LeaveHistoryVO> addLeave(LeaveHistoryVO LeaveHistoryVO, String empCode, String roleName) {
+		Mono<UserResponse> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empCode).retrieve()
+				.bodyToMono(UserResponse.class);
+
+		Mono<RoleResponse> roleResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-role-by-name/" + roleName).retrieve()
+				.bodyToMono(RoleResponse.class);
+
+		return Mono.zip(userResponseMono, roleResponseMono).flatMap(tuple -> {
+			UserResponse userResponse = tuple.getT1();
+			RoleResponse roleResponse = tuple.getT2();
+
+			if (userResponse != null && userResponse.getData() != null) {
+				if (roleResponse != null && roleResponse.getData() != null) {
+
+					UserProfileVO user = userResponse.getData();
+					RoleVO role = roleResponse.getData();
+
+					Mono<LeaveSubCategoryMaster> leaveSubCategoryMaster = leaveSubCategoryMasterRepository
+							.findById(LeaveHistoryVO.getLeaveId());
+
+					return leaveSubCategoryMaster.flatMap(a -> {
+						if (a != null && a.getLeaveCategoryId() != null) {
+							if (a.getLeaveCategoryId() == 1 || a.getLeaveCategoryId() == 3) {
+								return addGeneralAndCompOffLeave(LeaveHistoryVO, user, role);
+							} else {
+								return addSpecialLeave(LeaveHistoryVO, user, role);
+							}
+						} else {
+							LeaveHistoryVO.setMessage("leaveType or leaveCategory doesn't exist");
+							return Mono.just(LeaveHistoryVO);
+						}
+					}).switchIfEmpty(Mono.defer(() -> {
+						LeaveHistoryVO.setMessage("leaveType not found");
+						return Mono.just(LeaveHistoryVO);
+					}));
+				} else {
+					LeaveHistoryVO.setMessage("role doesn't exist");
+					return Mono.just(LeaveHistoryVO);
+				}
+			} else {
+
+				LeaveHistoryVO.setMessage("user doesn't exist");
+				return Mono.just(LeaveHistoryVO);
+			}
+		});
+	}
+
+	private Flux<LeaveStatus> saveLeaveStatusForApprovers(List<Integer> approverIds, int approverLevel,
+			LeaveHistory savedLeave) {
+		return Flux.fromIterable(approverIds).flatMap(approverId -> {
+			LeaveStatus leaveStatus = new LeaveStatus();
+			leaveStatus.setLeaveId(savedLeave.getId());
+			leaveStatus.setApproverLevel(approverLevel);
+			leaveStatus.setApproverId(approverId);
+			if (approverLevel == 1) {
+				leaveStatus.setStatusId(1);
+			} else {
+				leaveStatus.setStatusId(8);
+			}
+			leaveStatus.setCreatedBy(1);
+			leaveStatus.setCreatedDate(LocalDateTime.now());
+			leaveStatus.setLastModifiedBy(1);
+			leaveStatus.setLastModifiedDate(LocalDateTime.now());
+			return leaveStatusRepository.save(leaveStatus);
+		});
+	}
+
+	@Override
+	public Mono<LeaveHistoryVO> addNegetiveLeave(LeaveHistoryVO leaveHistoryVO, String empCode, String role) {
+		return getUser(empCode).flatMap(user -> {
+			return leaveSubCategoryMasterRepository.findById(leaveHistoryVO.getLeaveId())
+					.flatMap(leaveSubCategoryMaster -> {
+						if (leaveSubCategoryMaster.getLeaveCategoryId() != null) {
+							return getRoleByName(role).flatMap(roleVO -> {
+
+								long noOfWorkingDays = calculateWorkingDays(leaveHistoryVO.getFromDate(),
+										leaveHistoryVO.getToDate());
+								return deductEmployeeNegetiveLeaveBalance(user.getId(), leaveHistoryVO.getLeaveId(),
+										roleVO.getId(), (int) noOfWorkingDays).flatMap(leaveBalanceResult -> {
+											if ("Insufficient negetive leave balance to apply this leave"
+													.equals(leaveBalanceResult)) {
+												leaveHistoryVO.setMessage(
+														"Insufficient negetive leave balance to apply this leave");
+												return Mono.just(leaveHistoryVO);
+											} else {
+												leaveHistoryVO.setUserId(user.getId());
+												leaveHistoryVO.setMessage("Leave applied successfully");
+												leaveHistoryVO.setNoOfDays((int) noOfWorkingDays);
+
+												LeaveHistory leaveHistory = commonMapper
+														.mapLeaveHistoryFromVO(leaveHistoryVO);
+
+												leaveHistory.setCreatedBy(user.getId());
+												leaveHistory.setCreatedDate(LocalDateTime.now());
+												leaveHistory.setLastModifiedBy(user.getId());
+												leaveHistory.setLastModifiedDate(LocalDateTime.now());
+
+												return leaveHistoryRepository.save(leaveHistory).flatMap(savedLeave -> {
+													Flux<LeaveStatus> leaveStatusFlux = Flux.empty();
+
+													if (leaveHistoryVO.getManagerId() != null) {
+														leaveStatusFlux = saveLeaveStatusForApprovers(
+																leaveHistoryVO.getManagerId(), 1, savedLeave);
+													}
+													if (leaveHistoryVO.getAccountHeadId() != null) {
+														leaveStatusFlux = saveLeaveStatusForApprovers(
+																leaveHistoryVO.getAccountHeadId(), 2, savedLeave);
+													}
+													if (leaveHistoryVO.getIndiaHeadId() != null) {
+														leaveStatusFlux = saveLeaveStatusForApprovers(
+																leaveHistoryVO.getIndiaHeadId(), 3, savedLeave);
+													}
+													if (leaveHistoryVO.getHrHeadId() != null) {
+														leaveStatusFlux = saveLeaveStatusForApprovers(
+																leaveHistoryVO.getHrHeadId(), 4, savedLeave);
+													}
+
+													return leaveStatusFlux.then(Mono.just(leaveHistoryVO));
+												});
+											}
+										});
+
+							});
+						} else {
+							leaveHistoryVO.setMessage("leaveType or leaveCategory doesn't exist");
+							return Mono.just(leaveHistoryVO);
+						}
+					}).switchIfEmpty(Mono.just(leaveHistoryVO));
+		}).switchIfEmpty(Mono.just(leaveHistoryVO));
+	}
+
+	public Mono<String> deductEmployeeNegetiveLeaveBalance(Integer userId, Integer leaveId, Integer roleId,
+			Integer noOfDays) {
+		LOGGER.info("UserProfileServiceImpl: DeductEmployeeNegetiveLeaveBalance() Started");
+		return leaveBalanceRepository.findByLeaveIdAndUserId(leaveId, userId).flatMap(leaveBalance -> {
+			int balance = leaveBalance.getBalanceLeave();
+			int newBalance = balance - noOfDays;
+
+			if (newBalance < 0) {
+				return negetiveLeaveConfigRepository.findByLeaveIdAndRoleId(leaveId, roleId).flatMap(negetiveLimit -> {
+					if (negetiveLimit.getNegativeAllowed() < Math.abs(newBalance)) {
+						return Mono.just("Insufficient negetive leave balance to apply this leave");
+					} else {
+						leaveBalance.setBalanceLeave(newBalance);
+						leaveBalance.setRemarks("Negative allocation");
+						return leaveBalanceRepository.save(leaveBalance)
+								.then(Mono.just("Leave balance updated successfully"));
+					}
+				});
+			} else {
+				leaveBalance.setBalanceLeave(newBalance);
+				leaveBalance.setRemarks("Negative allocation");
+				return leaveBalanceRepository.save(leaveBalance).then(Mono.just("Leave balance updated successfully"));
+			}
+		});
+	}
+
+	private Mono<UserProfileVO> getUser(String username) {
+		return webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + username).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+	}
+
+	private Mono<RoleVO> getRoleByName(String roleName) {
+		return webClientBuilder.build().get().uri(Constants.USER_SERVICE_URL + "/api/user/get-role-by-name/" + roleName)
+				.retrieve().bodyToMono(RoleResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+	}
+
+	private Mono<LeaveHistoryVO> addGeneralAndCompOffLeave(LeaveHistoryVO leaveHistoryVO, UserProfileVO user,
+			RoleVO role) {
+//		String empLocation = user.getLocation();
+		long noOfWorkingDays = calculateWorkingDays(leaveHistoryVO.getFromDate(), leaveHistoryVO.getToDate());
+		return DeductEmployeeLeaveBalance(user.getId(), role.getId(), leaveHistoryVO.getLeaveId(),
+				(int) noOfWorkingDays).flatMap(leaveBalanceResult -> {
+					if ("Insufficient leave balance to apply this leave".equals(leaveBalanceResult)) {
+						leaveHistoryVO.setMessage("Insufficient leave balance to apply this leave");
+						return Mono.just(leaveHistoryVO);
+					} else {
+						leaveHistoryVO.setUserId(user.getId());
+						leaveHistoryVO.setMessage("Leave added successfully");
+						leaveHistoryVO.setNoOfDays((int) noOfWorkingDays);
+						LeaveHistory leaveHistory = commonMapper.mapLeaveHistoryFromVO(leaveHistoryVO);
+						leaveHistory.setCreatedBy(1);
+						leaveHistory.setCreatedDate(LocalDateTime.now());
+						leaveHistory.setLastModifiedBy(1);
+						leaveHistory.setLastModifiedDate(LocalDateTime.now());
+
+						return leaveHistoryRepository.save(leaveHistory).flatMap(savedLeave -> {
+							Flux<LeaveStatus> leaveStatusFlux = Flux.empty();
+
+							if (leaveHistoryVO.getManagerId() != null) {
+								leaveStatusFlux = saveLeaveStatusForApprovers(leaveHistoryVO.getManagerId(), 1,
+										savedLeave);
+							}
+
+							if (leaveHistoryVO.getAccountHeadId() != null) {
+								leaveStatusFlux = leaveStatusFlux.concatWith(
+										saveLeaveStatusForApprovers(leaveHistoryVO.getAccountHeadId(), 2, savedLeave));
+							}
+
+							if (leaveHistoryVO.getIndiaHeadId() != null) {
+								leaveStatusFlux = leaveStatusFlux.concatWith(
+										saveLeaveStatusForApprovers(leaveHistoryVO.getIndiaHeadId(), 3, savedLeave));
+							}
+
+							if (leaveHistoryVO.getHrHeadId() != null) {
+								leaveStatusFlux = leaveStatusFlux.concatWith(
+										saveLeaveStatusForApprovers(leaveHistoryVO.getHrHeadId(), 4, savedLeave));
+							}
+
+							return leaveStatusFlux.then(Mono.just(leaveHistoryVO));
+						});
+					}
+				});
+	}
+
+	private Mono<LeaveHistoryVO> addSpecialLeave(LeaveHistoryVO leaveHistoryVO, UserProfileVO user, RoleVO role) {
+		return leaveHistoryRepository.findByUserIdAndLeaveId(user.getId(), leaveHistoryVO.getLeaveId()).hasElement()
+				.flatMap(exists -> {
+					if (exists) {
+						leaveHistoryVO.setMessage("You have already taken this leave");
+						return Mono.just(leaveHistoryVO);
+					} else {
+//						String empLocation = user.getLocation();
+
+						int noOfWorkingDays = (int) calculateWorkingDays(leaveHistoryVO.getFromDate(),
+								leaveHistoryVO.getToDate());
+
+						return leaveLimitRepository.findByLeaveIdAndRoleId(leaveHistoryVO.getLeaveId(), role.getId())
+								.flatMap(leaveLimit -> {
+									int allocated = leaveLimit.getLimitAllowed();
+									if (noOfWorkingDays > allocated) {
+										leaveHistoryVO.setMessage("Duration is greater than the duration allowed");
+										return Mono.just(leaveHistoryVO);
+									} else {
+										leaveHistoryVO.setUserId(user.getId());
+										leaveHistoryVO.setMessage("Leave added successfully");
+										leaveHistoryVO.setNoOfDays(noOfWorkingDays);
+
+										LeaveHistory leaveHistory = commonMapper.mapLeaveHistoryFromVO(leaveHistoryVO);
+										leaveHistory.setCreatedBy(user.getId());
+										leaveHistory.setCreatedDate(LocalDateTime.now());
+										leaveHistory.setLastModifiedBy(user.getId());
+										leaveHistory.setLastModifiedDate(LocalDateTime.now());
+
+										return leaveHistoryRepository.save(leaveHistory).flatMap(savedLeave -> {
+											Flux<LeaveStatus> leaveStatusFlux = Flux.empty();
+
+											if (leaveHistoryVO.getManagerId() != null) {
+												leaveStatusFlux = saveLeaveStatusForApprovers(
+														leaveHistoryVO.getManagerId(), 1, savedLeave);
+											} else if (leaveHistoryVO.getAccountHeadId() != null) {
+												leaveStatusFlux = saveLeaveStatusForApprovers(
+														leaveHistoryVO.getAccountHeadId(), 2, savedLeave);
+											} else if (leaveHistoryVO.getIndiaHeadId() != null) {
+												leaveStatusFlux = saveLeaveStatusForApprovers(
+														leaveHistoryVO.getIndiaHeadId(), 3, savedLeave);
+											} else if (leaveHistoryVO.getHrHeadId() != null) {
+												leaveStatusFlux = saveLeaveStatusForApprovers(
+														leaveHistoryVO.getHrHeadId(), 4, savedLeave);
+											}
+
+											return leaveStatusFlux.then(Mono.just(leaveHistoryVO));
+										});
+									}
+								});
+
+					}
+				});
+	}
+
+	private Mono<Long> fetchHolidaysAndCalculateExcludedDays(String empLocation, LocalDate fromDate, LocalDate toDate) {
+		return webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "holiday/get-holidays-by-location/" + empLocation).retrieve()
+				.bodyToMono(HolidayResponse.class).map(holidayResponse -> {
+					List<HolidayVO> holidays = holidayResponse.getData();
+					long excludedDays = holidays.stream()
+							.filter(holiday -> holiday.getHolidayDate().isAfter(fromDate.minusDays(1))
+									&& holiday.getHolidayDate().isBefore(toDate.plusDays(1)))
+							.count();
+					return excludedDays;
+				});
+	}
+
+	private long calculateWorkingDays(LocalDate fromDate, LocalDate toDate) {
+		long workingDays = 0;
+		LocalDate currentDate = fromDate;
+		while (!currentDate.isAfter(toDate)) {
+			if (currentDate.getDayOfWeek() != DayOfWeek.SATURDAY && currentDate.getDayOfWeek() != DayOfWeek.SUNDAY) {
+				workingDays++;
+			}
+			currentDate = currentDate.plusDays(1);
+		}
+		return workingDays;
+	}
+
+	public Mono<String> DeductEmployeeLeaveBalance(Integer userId, Integer roleId, Integer leaveId, int noOfDays) {
+		LOGGER.info("UserProfileServiceImpl : DeductEmployeeLeaveBalance() Started");
+		return leaveBalanceRepository.findByLeaveIdAndUserId(leaveId, userId).flatMap(leaveBalance -> {
+			int balance = leaveBalance.getBalanceLeave();
+			int newBalance = balance - noOfDays;
+			if (newBalance < 0) {
+				return Mono.just("Insufficient leave balance to apply this leave");
+			} else {
+				leaveBalance.setBalanceLeave(newBalance);
+				leaveBalance.setRemarks("Normal allocation");
+				return leaveBalanceRepository.save(leaveBalance).then(Mono.just("Leave balance updated successfully"));
+			}
+		});
+	}
+
+//	@Override
+//	public Flux<LeaveHistoryVO> cancelLeave(List<LeaveHistoryVO> leaveHistoryVO) {
+//		return Flux.fromIterable(leaveHistoryVO)
+//				.flatMap(leaveVO -> leaveHistoryRepository.findById(leaveVO.getId()).flatMap(leave -> {
+//					if (leave.getFromDate().isBefore(LocalDate.now()) && (leaveStatusRepository.findByLeaveId(leave.getId()).getStatusId() == 1))
+//						{
+//						leaveStatusRepository.findByLeaveId(leave.getId()).flatMap(leave -> leave.setStausId(4); leave.setUserComment(leaveHistoryVO.getUserComment))
+//						}
+//					
+//					
+//									return leaveHistoryRepository.save(leave).flatMap(updatedLeave -> {
+//										LeaveHistoryVO updatedLeaveVO = commonMapper.mapLeaveHistoryFromBO(updatedLeave);
+//										updatedLeaveVO.setMessage("Leave canceled successfully");
+//										return Mono.just(updatedLeaveVO);
+//									});
+//								});
+//					} else {
+//						leaveStatusRepository.findByLeaveId(leave.getId()).flatMap(leave -> leave.setStausId(4); leave.setUserComment(leaveHistoryVO.getUserComment))
+//
+//
+//						return leaveRepository.save(leave).flatMap(updatedLeave -> {
+//							LeaveVO updatedLeaveVO = commonMapper.mapLeaveFromBO(updatedLeave);
+//							updatedLeaveVO.setMessage("Leave canceled successfully");
+//
+//							return webClientBuilder.build().get()
+//									.uri(Constants.USER_SERVICE_URL + "user/addEmployeeLeaveBalance/"
+//											+ leave.getUserId() + "/" + leave.getLeaveTypeId() + "/"
+//											+ leave.getNoOfDays())
+//									.retrieve().toBodilessEntity().thenReturn(updatedLeaveVO);
+//						});
+//					}
+//				}));
+//
+//	}
+
+//	@Override
+//	public Flux<LeaveHistoryVO> cancelLeave(List<LeaveHistoryVO> leaveHistoryVOList, String empcode) {
+//		System.out.println("hjj");
+//		return Flux.fromIterable(leaveHistoryVOList).flatMap(leaveVO -> leaveHistoryRepository.findById(leaveVO.getId())
+//				.flatMap(leave -> leaveStatusRepository.findByLeaveId(leave.getId()).flatMap(leaveStatus -> {
+//					System.out.println(leaveStatus.getId());
+//					if (leave.getFromDate().isAfter(LocalDate.now()) && leaveStatus.getStatusId() == 1) {
+//						System.out.println("enetered 1");
+//						leaveStatus.setStatusId(4);
+//						leaveStatus.setUserComment(leaveVO.getUserComment());
+//						return leaveStatusRepository.save(leaveStatus).flatMap(updatedLeaveStatus -> {
+//							LeaveHistoryVO updatedLeaveVO = commonMapper.mapLeaveHistoryFromBO(leave);
+//							updatedLeaveVO.setMessage("Leave canceled successfully");
+//							return Mono.just(updatedLeaveVO);
+//						}).flatMap(updatedLeaveVO -> {
+//							return webClientBuilder.build().get()
+//									.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode)
+//									.retrieve().bodyToMono(UserResponse.class).flatMap(userResponse -> {
+//										UserProfileVO user = userResponse.getData();
+//										return addEmployeeLeaveBalance(leave.getLeaveId(), user.getId(),
+//												leave.getNoOfDays()).thenReturn(updatedLeaveVO);
+//									});
+//						});
+//					} else if (leave.getFromDate().isBefore(LocalDate.now()) && leaveStatus.getStatusId() == 1) {
+//						System.out.println("enetered 2");
+//						leaveStatus.setStatusId(4);
+//						leaveStatus.setUserComment(leaveVO.getUserComment());
+//						return leaveStatusRepository.save(leaveStatus).flatMap(updatedLeaveStatus -> {
+//							LeaveHistoryVO updatedLeaveVO = commonMapper.mapLeaveHistoryFromBO(leave);
+//							updatedLeaveVO.setMessage("Leave canceled successfully");
+//							return Mono.just(updatedLeaveVO);
+//						});
+//					} else {
+//						LeaveHistoryVO leaveHistory = new LeaveHistoryVO();
+//						leaveHistory.setMessage("Leave cannot be canceled");
+//						return Mono.just(leaveHistory);
+//					}
+//				})).switchIfEmpty(Mono.defer(() -> {
+//					LeaveHistoryVO leave = new LeaveHistoryVO();
+//					leave.setMessage("Leave status not found");
+//					return Mono.just(leave);
+//				}))).switchIfEmpty(Mono.defer(() -> {
+//					LeaveHistoryVO leaveVO = new LeaveHistoryVO();
+//					leaveVO.setMessage("Leave not found");
+//					return Mono.just(leaveVO);
+//				}));
+//	}
+
+//	@Override
+//	public Flux<LeaveHistoryVO> cancelLeave(List<LeaveHistoryVO> leaveHistoryVOList, String empcode) {
+//		return Flux.fromIterable(leaveHistoryVOList).flatMap(leaveVO -> leaveHistoryRepository.findById(leaveVO.getId())
+//				.flatMap(leave -> leaveStatusRepository.findByLeaveId(leave.getId()).flatMap(leaveStatus -> {
+//					if (leaveStatus.getStatusId() == 2) {
+//						leaveStatus.setStatusId(5);
+//						leaveStatus.setUserComment(leaveVO.getUserComment());
+//						return leaveStatusRepository.save(leaveStatus).flatMap(updatedLeaveStatus -> {
+//							LeaveHistoryVO updatedLeaveVO = commonMapper.mapLeaveHistoryFromBO(leave);
+//							updatedLeaveVO.setMessage("Leave canceled successfully");
+//							return Mono.just(updatedLeaveVO);
+//						});
+//					} else if (leaveStatus.getStatusId() == 1) {
+//						if (leave.getFromDate().isAfter(LocalDate.now())
+//								|| leave.getFromDate().isEqual(LocalDate.now())) {
+//							leaveStatus.setStatusId(4);
+//							leaveStatus.setUserComment(leaveVO.getUserComment());
+//							return leaveStatusRepository.save(leaveStatus).flatMap(updatedLeaveStatus -> {
+//								LeaveHistoryVO updatedLeaveVO = commonMapper.mapLeaveHistoryFromBO(leave);
+//								updatedLeaveVO.setMessage("Leave canceled successfully");
+//								return Mono.just(updatedLeaveVO);
+//							}).flatMap(updatedLeaveVO -> {
+//								return webClientBuilder.build().get()
+//										.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode)
+//										.retrieve().bodyToMono(UserResponse.class).flatMap(userResponse -> {
+//											UserProfileVO user = userResponse.getData();
+//											return addEmployeeLeaveBalance(leave.getLeaveId(), user.getId(),
+//													leave.getNoOfDays()).thenReturn(updatedLeaveVO);
+//										});
+//							});
+//						} else if (leave.getFromDate().isBefore(LocalDate.now())) {
+//							leaveStatus.setStatusId(5);
+//							leaveStatus.setUserComment(leaveVO.getUserComment());
+//							return leaveStatusRepository.save(leaveStatus).flatMap(updatedLeaveStatus -> {
+//								LeaveHistoryVO updatedLeaveVO = commonMapper.mapLeaveHistoryFromBO(leave);
+//								updatedLeaveVO.setMessage("Leave canceled successfully");
+//								return Mono.just(updatedLeaveVO);
+//							});
+//						} else {
+//							return Mono.empty();
+//						}
+//					} else {
+//						LeaveHistoryVO leaveHistory = new LeaveHistoryVO();
+//						leaveHistory.setMessage("Leave cannot be canceled");
+//						return Mono.just(leaveHistory);
+//					}
+//				}).switchIfEmpty(Mono.defer(() -> {
+//					LeaveHistoryVO leaves = new LeaveHistoryVO();
+//					leaves.setMessage("Leave status not found");
+//					return Mono.just(leaves);
+//				}))).switchIfEmpty(Mono.defer(() -> {
+//					LeaveHistoryVO leaveVOs = new LeaveHistoryVO();
+//					leaveVOs.setMessage("Leave not found");
+//					return Mono.just(leaveVOs);
+//				})));
+//	}
+
+	@Override
+	public Flux<LeaveHistoryVO> cancelLeave(List<LeaveHistoryVO> leaveHistoryVOList, String empcode) {
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+		return Flux.fromIterable(leaveHistoryVOList).flatMap(leaveVO -> leaveHistoryRepository.findById(leaveVO.getId())
+				.flatMapMany(leave -> leaveStatusRepository.findByLeaveId(leave.getId()).flatMap(leaveStatus -> {
+					if (leaveStatus.getApproverLevel() == 1) {
+						leaveStatus.setStatusId(5);
+					} else {
+						leaveStatus.setStatusId(8);
+					}
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedDate(LocalDateTime.now());
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						leaveStatus.setUserComment(leaveVO.getUserComment());
+						return leaveStatusRepository.save(leaveStatus).flatMap(updatedLeaveStatus -> {
+							LeaveHistoryVO updatedLeaveVO = commonMapper.mapLeaveHistoryFromBO(leave);
+							updatedLeaveVO.setMessage("Leave canceled successfully");
+							return Mono.just(updatedLeaveVO);
+						});
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				}).switchIfEmpty(Mono.defer(() -> {
+					LeaveHistoryVO leaves = new LeaveHistoryVO();
+					leaves.setMessage("Leave status not found");
+					return Mono.just(leaves);
+				}))).switchIfEmpty(Mono.defer(() -> {
+					LeaveHistoryVO leaveVOs = new LeaveHistoryVO();
+					leaveVOs.setMessage("Leave not found");
+					return Mono.just(leaveVOs);
+				})));
+	}
+
+
+
+	@Override
+	public Flux<LeaveHistoryVO> filterLeaveOfUser(LeaveHistoryVO leaveHistoryVO, String empcode) {
+		return webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMapMany(response -> {
+					if (response != null && response.getData() != null) {
+						UserProfileVO user = response.getData();
+
+						Flux<LeaveHistory> leaveHistoryFlux;
+
+						if (leaveHistoryVO.getLeaveId() == null) {
+							leaveHistoryFlux = leaveHistoryRepository
+									.findByUserIdAndFromDateGreaterThanEqualAndToDateLessThanEqual(user.getId(),
+											leaveHistoryVO.getFromDate(),
+											(leaveHistoryVO.getToDate() != null) ? leaveHistoryVO.getToDate()
+													: LocalDate.now());
+						} 
+						else if(leaveHistoryVO.getFromDate() == null) {
+							leaveHistoryFlux = leaveHistoryRepository
+									.findByUserIdAndLeaveIdAndToDateLessThanEqual(user.getId(), 
+											leaveHistoryVO.getLeaveId(),
+											(leaveHistoryVO.getToDate() != null) ? leaveHistoryVO.getToDate()
+													: LocalDate.now());
+						}
+						
+						else {
+							leaveHistoryFlux = leaveHistoryRepository
+									.findByUserIdAndLeaveIdAndFromDateGreaterThanEqualAndToDateLessThanEqual(
+											user.getId(), leaveHistoryVO.getLeaveId(), leaveHistoryVO.getFromDate(),
+											(leaveHistoryVO.getToDate() != null) ? leaveHistoryVO.getToDate()
+													: LocalDate.now());
+						}
+						return leaveHistoryFlux.flatMap(leaveHistory -> {
+							return leaveStatusRepository.findByLeaveId(leaveHistory.getId()).flatMap(leaveStatus -> {
+								return statusMasterRepository.findById(leaveStatus.getStatusId())
+										.flatMap(statusMaster -> {
+											return leaveSubCategoryMasterRepository.findById(leaveHistory.getLeaveId())
+													.map(leaveSubCategory -> {
+														LeaveHistoryVO finalLeaveHistoryVO = commonMapper
+																.mapLeaveHistoryFromBO(leaveHistory);
+														finalLeaveHistoryVO.setLeaveSubCategory(
+																leaveSubCategory.getLeaveSubCategory());
+														finalLeaveHistoryVO
+																.setLeaveStatus(statusMaster.getStatusName());
+														finalLeaveHistoryVO
+																.setUserComment(leaveStatus.getUserComment());
+														finalLeaveHistoryVO
+																.setApproverComment(leaveStatus.getApproverComment());
+														return finalLeaveHistoryVO;
+													});
+										});
+							});
+						}).sort(Comparator.comparing(LeaveHistoryVO::getId).reversed());
+					} else {
+						return Flux.empty();
+					}
+				});
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> getAllLeaveOfUser(String empcode) {
+		return webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMapMany(response -> {
+					if (response != null && response.getData() != null) {
+						UserProfileVO user = response.getData();
+						return leaveHistoryRepository.findByUserId(user.getId())
+								.flatMap(leaveHistory -> leaveStatusRepository.findByLeaveId(leaveHistory.getId())
+										.flatMap(leaveStatus -> statusMasterRepository
+												.findById(leaveStatus.getStatusId())
+												.flatMap(statusMaster -> webClientBuilder.build().get()
+														.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-id/"
+																+ leaveStatus.getApproverId())
+														.retrieve().bodyToMono(UserResponse.class)
+														.flatMap(approverResponse -> leaveSubCategoryMasterRepository
+																.findById(leaveHistory.getLeaveId())
+																.map(leaveSubCategory -> {
+																	UserProfileVO approver = approverResponse.getData();
+																	LeaveHistoryVO leaveHistoryVO = commonMapper
+																			.mapLeaveHistoryFromBO(leaveHistory);
+																	leaveHistoryVO.setLeaveSubCategory(
+																			leaveSubCategory.getLeaveSubCategory());
+																	leaveHistoryVO.setLeaveStatus(
+																			statusMaster.getStatusName());
+																	leaveHistoryVO.setUserComment(
+																			leaveStatus.getUserComment());
+																	leaveHistoryVO.setApproverComment(
+																			leaveStatus.getApproverComment());
+																	leaveHistoryVO.setAppliedDate(leaveHistory.getCreatedDate().toLocalDate());																	if (approver != null) {
+																		leaveHistoryVO
+																				.setApproverName(approver.getFirstName()
+																						+ " " + approver.getLastName());
+																	}
+																	return leaveHistoryVO;
+																})))))
+								.collectSortedList(Comparator.comparing(LeaveHistoryVO::getId))
+								.subscribeOn(Schedulers.parallel()).flatMapMany(Flux::fromIterable);
+					} else {
+						return Flux.empty();
+					}
+				});
+	}
+
+//	@Override
+//	public Flux<LeaveHistoryVO> getAllLeaveOfUserForCancellation(String empcode) {
+//		return webClientBuilder.build().get()
+//				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+//				.bodyToMono(UserResponse.class).flatMapMany(response -> {
+//					if (response != null && response.getData() != null) {
+//						UserProfileVO user = response.getData();
+//						return leaveHistoryRepository.findByUserId(user.getId()).flatMap(leaveHistory -> {
+//							return leaveStatusRepository.findByLeaveId(leaveHistory.getId()).flatMap(leaveStatus -> {
+//								return statusMasterRepository.findById(leaveStatus.getStatusId())
+//										.flatMap(statusMaster -> {
+//											return leaveSubCategoryMasterRepository.findById(leaveHistory.getLeaveId())
+//													.map(leaveSubCategory -> {
+//														LeaveHistoryVO leaveHistoryVO = commonMapper
+//																.mapLeaveHistoryFromBO(leaveHistory);
+//														leaveHistoryVO.setLeaveSubCategory(
+//																leaveSubCategory.getLeaveSubCategory());
+//														leaveHistoryVO.setLeaveStatus(statusMaster.getStatusName());
+//														leaveHistoryVO.setUserComment(leaveStatus.getUserComment());
+//														leaveHistoryVO
+//																.setApproverComment(leaveStatus.getApproverComment());
+//														return leaveHistoryVO;
+//													});
+//										});
+//							});
+//						}).filter(leaveHistoryVO -> !leaveHistoryVO.getLeaveStatus().equalsIgnoreCase("Rejected")
+//								&& !leaveHistoryVO.getLeaveStatus().equalsIgnoreCase("Cancelled")
+//								&& !leaveHistoryVO.getLeaveStatus().equalsIgnoreCase("Requested for cancellation"))
+//								.sort(Comparator.comparing(LeaveHistoryVO::getId).reversed());
+//					} else {
+//						return Flux.empty();
+//					}
+//				});
+//	}
+
+	@Override
+	public Flux<LeaveHistoryVO> getAllLeaveOfUserForCancellation(String empcode) {
+		return webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMapMany(response -> {
+					if (response != null && response.getData() != null) {
+						UserProfileVO user = response.getData();
+						return leaveHistoryRepository.findByUserId(user.getId()).flatMap(leaveHistory -> {
+							return leaveStatusRepository.findByLeaveId(leaveHistory.getId())
+									.filter(leaveStatus -> !(leaveStatus.getStatusId() == 8)).collectList()
+									.flatMap(filteredLeaveStatusList -> {
+										if (!filteredLeaveStatusList.isEmpty()) {
+											LeaveStatus latestLeaveStatus = filteredLeaveStatusList.stream()
+													.max(Comparator.comparing(LeaveStatus::getLastModifiedDate))
+													.orElse(null);
+											if (latestLeaveStatus.getStatusId() == 2
+													|| latestLeaveStatus.getStatusId() == 1) {
+												return statusMasterRepository.findById(latestLeaveStatus.getStatusId())
+														.flatMap(statusMaster -> {
+															return leaveSubCategoryMasterRepository
+																	.findById(leaveHistory.getLeaveId())
+																	.map(leaveSubCategory -> {
+																		LeaveHistoryVO leaveHistoryVO = commonMapper
+																				.mapLeaveHistoryFromBO(leaveHistory);
+																		leaveHistoryVO.setUserComment(
+																				latestLeaveStatus.getUserComment());
+																		leaveHistoryVO.setLeaveStatus(
+																				statusMaster.getStatusName());
+																		leaveHistoryVO.setLeaveSubCategory(
+																				leaveSubCategory.getLeaveSubCategory());
+																		return leaveHistoryVO;
+																	});
+														});
+
+											} else {
+												return Mono.empty();
+											}
+
+										} else {
+											return Mono.empty();
+										}
+									});
+						}).sort(Comparator.comparing(LeaveHistoryVO::getId).reversed());
+					} else {
+						return Flux.empty();
+					}
+				});
+	}
+
+	public Mono<Void> updateLeaveAllocation(LeaveHistoryVO leaveHistoryVO, Integer userId) {
+		return systemConfigRepository.findByModuleNameAndConstantName("LEAVE", "LEAVE_APPROVAL_LEVEL")
+				.flatMap(systemConfig -> {
+					Integer approverLevel = systemConfig.getConstantValue();
+					if (approverLevel == 1) {
+						return leaveStatusRepository.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 1)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2).flatMap(allStatusIdIsOne -> {
+									if (allStatusIdIsOne) {
+										LeaveAllocation leaveAllocation = new LeaveAllocation();
+										leaveAllocation.setLeaveId(leaveHistoryVO.getLeaveId());
+										leaveAllocation.setUserId(leaveHistoryVO.getUserId());
+										leaveAllocation.setNoOfLeaveInDays(leaveHistoryVO.getNoOfDays());
+										leaveAllocation.setCreatedBy(userId);
+										leaveAllocation.setCreatedDate(LocalDateTime.now());
+										leaveAllocation.setLastModifiedBy(userId);
+										leaveAllocation.setLastModifiedDate(LocalDateTime.now());
+										return leaveAllocationRepository.save(leaveAllocation).then();
+									} else {
+										return Mono.empty();
+									}
+								});
+					} else if (approverLevel == 2) {
+						Mono<Boolean> statusCheck1 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 1)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						Mono<Boolean> statusCheck2 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 2)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						return Mono.zip(statusCheck1, statusCheck2).flatMap(tuple -> {
+							boolean allStatusIdIsOne1 = tuple.getT1();
+							boolean allStatusIdIsOne2 = tuple.getT2();
+
+							if (allStatusIdIsOne1 && allStatusIdIsOne2) {
+								LeaveAllocation leaveAllocation = new LeaveAllocation();
+								leaveAllocation.setLeaveId(leaveHistoryVO.getLeaveId());
+								leaveAllocation.setUserId(leaveHistoryVO.getUserId());
+								leaveAllocation.setNoOfLeaveInDays(leaveHistoryVO.getNoOfDays());
+								leaveAllocation.setCreatedBy(userId);
+								leaveAllocation.setCreatedDate(LocalDateTime.now());
+								leaveAllocation.setLastModifiedBy(userId);
+								leaveAllocation.setLastModifiedDate(LocalDateTime.now());
+								return leaveAllocationRepository.save(leaveAllocation).then();
+							} else {
+								return Mono.empty();
+							}
+						});
+					} else if (approverLevel == 3) {
+						Mono<Boolean> statusCheck1 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 1)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						Mono<Boolean> statusCheck2 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 2)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						Mono<Boolean> statusCheck3 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 3)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						return Mono.zip(statusCheck1, statusCheck2, statusCheck3).flatMap(tuple -> {
+							boolean allStatusIdIsOne1 = tuple.getT1();
+							boolean allStatusIdIsOne2 = tuple.getT2();
+							boolean allStatusIdIsOne3 = tuple.getT3();
+
+							if (allStatusIdIsOne1 && allStatusIdIsOne2 && allStatusIdIsOne3) {
+								LeaveAllocation leaveAllocation = new LeaveAllocation();
+								leaveAllocation.setLeaveId(leaveHistoryVO.getLeaveId());
+								leaveAllocation.setUserId(leaveHistoryVO.getUserId());
+								leaveAllocation.setNoOfLeaveInDays(leaveHistoryVO.getNoOfDays());
+								leaveAllocation.setCreatedBy(userId);
+								leaveAllocation.setCreatedDate(LocalDateTime.now());
+								leaveAllocation.setLastModifiedBy(userId);
+								leaveAllocation.setLastModifiedDate(LocalDateTime.now());
+								return leaveAllocationRepository.save(leaveAllocation).then();
+							} else {
+								return Mono.empty();
+							}
+						});
+					} else if (approverLevel == 4) {
+						Mono<Boolean> statusCheck1 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 1)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						Mono<Boolean> statusCheck2 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 2)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						Mono<Boolean> statusCheck3 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 3)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						Mono<Boolean> statusCheck4 = leaveStatusRepository
+								.findByLeaveIdAndApproverLevel(leaveHistoryVO.getId(), 4)
+								.all(leaveStatus -> leaveStatus.getStatusId() == 2);
+
+						return Mono.zip(statusCheck1, statusCheck2, statusCheck3, statusCheck4).flatMap(tuple -> {
+							boolean allStatusIdIsOne1 = tuple.getT1();
+							boolean allStatusIdIsOne2 = tuple.getT2();
+							boolean allStatusIdIsOne3 = tuple.getT3();
+							boolean allStatusIdIsOne4 = tuple.getT4();
+
+							if (allStatusIdIsOne1 && allStatusIdIsOne2 && allStatusIdIsOne3 && allStatusIdIsOne4) {
+								LeaveAllocation leaveAllocation = new LeaveAllocation();
+								leaveAllocation.setLeaveId(leaveHistoryVO.getLeaveId());
+								leaveAllocation.setUserId(leaveHistoryVO.getUserId());
+								leaveAllocation.setNoOfLeaveInDays(leaveHistoryVO.getNoOfDays());
+								leaveAllocation.setCreatedBy(userId);
+								leaveAllocation.setCreatedDate(LocalDateTime.now());
+								leaveAllocation.setLastModifiedBy(userId);
+								leaveAllocation.setLastModifiedDate(LocalDateTime.now());
+								return leaveAllocationRepository.save(leaveAllocation).then();
+							} else {
+								return Mono.empty();
+							}
+						});
+					} else {
+						return Mono.empty();
+					}
+				});
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> approveLeaveByManager(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: approveLeaveByManager Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 1).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(2);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).flatMap(updatedApprovalStatus -> {
+							return leaveStatusRepository.findByLeaveIdAndApproverLevel(requests.getId(), 2)
+									.collectList().flatMap(nextApproverStatusList -> {
+										if (!nextApproverStatusList.isEmpty()) {
+											return Flux.fromIterable(nextApproverStatusList)
+													.flatMap(nextApproverStatus -> {
+														nextApproverStatus.setStatusId(1);
+														return leaveStatusRepository.save(nextApproverStatus);
+													}).then(Mono.just(requests));
+										} else {
+											return Mono.just(requests);
+										}
+									});
+						});
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: approveLeaveByManager Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> approveLeaveByAccountHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: approveLeaveByAccountHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 2).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(2);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).flatMap(updatedApprovalStatus -> {
+							return leaveStatusRepository.findByLeaveIdAndApproverLevel(requests.getId(), 3)
+									.collectList().flatMap(nextApproverStatusList -> {
+										if (!nextApproverStatusList.isEmpty()) {
+											return Flux.fromIterable(nextApproverStatusList)
+													.flatMap(nextApproverStatus -> {
+														nextApproverStatus.setStatusId(1);
+														return leaveStatusRepository.save(nextApproverStatus);
+													}).then(Mono.just(requests));
+										} else {
+											return Mono.just(requests);
+										}
+									});
+						});
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: approveLeaveByAccountHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> approveLeaveByIndiaHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: approveLeaveByIndiaHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 3).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(2);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).flatMap(updatedApprovalStatus -> {
+							return leaveStatusRepository.findByLeaveIdAndApproverLevel(requests.getId(), 4)
+									.collectList().flatMap(nextApproverStatusList -> {
+										if (!nextApproverStatusList.isEmpty()) {
+											return Flux.fromIterable(nextApproverStatusList)
+													.flatMap(nextApproverStatus -> {
+														nextApproverStatus.setStatusId(1);
+														return leaveStatusRepository.save(nextApproverStatus);
+													}).then(Mono.just(requests));
+										} else {
+											return Mono.just(requests);
+										}
+									});
+						});
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: approveLeaveByIndiaHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> approveLeaveByHrHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: approveLeaveByHrHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 4).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(2);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).then(Mono.just(requests));
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: approveLeaveByHrHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> rejectLeaveByManager(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+	    LOGGER.info("LeaveHistoryServiceImpl: rejectLeaveByManager Started");
+
+	    Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+	            .uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+	            .bodyToMono(UserResponse.class).flatMap(response -> {
+	                if (response != null && response.getData() != null) {
+	                    return Mono.just(response.getData());
+	                } else {
+	                    return Mono.empty();
+	                }
+	            });
+
+	    return Flux.fromIterable(leaveHistoryVOs).flatMap(requests ->
+	            leaveStatusRepository.findByLeaveIdAndApproverLevel(requests.getId(), 1)
+	                    .flatMap(leaveStatus -> {
+	                        leaveStatus.setStatusId(3);
+	                        leaveStatus.setApproverComment(requests.getApproverComment());
+	                        leaveStatus.setLastModifiedDate(LocalDateTime.now());
+	                        return userResponseMono.flatMap(userProfile -> {
+	                            leaveStatus.setLastModifiedBy(userProfile.getId());
+	                            return leaveStatusRepository.save(leaveStatus)
+	                                    .then(addLeaveBalanceForRejection(requests.getLeaveId(), requests.getUserId(), requests.getNoOfDays(), userProfile.getId()))
+	                                    .thenReturn(requests);
+	                        }).switchIfEmpty(Mono.defer(() -> {
+	                            LOGGER.error("User not found for empcode: {}", empcode);
+	                            return Mono.error(new RuntimeException("User not found"));
+	                        }));
+	                    })
+	    ).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: rejectLeaveByManager Completed"));
+	}
+
+	private Mono<Void> addLeaveBalanceForRejection(Integer leaveId, Integer userId, Integer noOfDays, Integer lastModifiedById) {
+	    LOGGER.info("LeaveHistoryServiceImpl : addLeaveBalance() Started");
+	    
+	    return leaveBalanceRepository.findByLeaveIdAndUserId(leaveId, userId)
+	            .flatMap(leaveBalance -> {
+	                int balance = leaveBalance.getBalanceLeave();
+	                int newBalance = balance + noOfDays;
+	                leaveBalance.setBalanceLeave(newBalance);
+	                leaveBalance.setLastModifiedBy(lastModifiedById);
+	                leaveBalance.setLastModifiedDate(LocalDateTime.now());
+	                return leaveBalanceRepository.save(leaveBalance).then();
+	            });
+	}
+
+	
+	private Mono<Void> addLeaveBalanceForCancellation(Integer leaveId, Integer leaveTypeId, Integer userId, Integer noOfDays, Integer approverLevel, Integer lastModifiedBy) {
+	    LOGGER.info("LeaveHistoryServiceImpl: addLeaveBalance() Started");
+
+	    return leaveStatusRepository.findByLeaveId(leaveId)
+	            .collectList()
+	            .flatMap(leaveStatusList -> {
+	                if (!leaveStatusList.isEmpty()) {
+	                    int maxApproverLevel = leaveStatusList.stream()
+	                            .map(LeaveStatus::getApproverLevel)
+	                            .max(Comparator.naturalOrder())
+	                            .orElse(0);
+	                    if (approverLevel == maxApproverLevel) {
+	                        return leaveBalanceRepository.findByLeaveIdAndUserId(leaveTypeId, userId)
+	                                .flatMap(leaveBalance -> {
+	                                    int balance = leaveBalance.getBalanceLeave();
+	                                    int newBalance = balance + noOfDays;
+	                                    leaveBalance.setBalanceLeave(newBalance);
+	                	                leaveBalance.setLastModifiedBy(lastModifiedBy);
+	                	                leaveBalance.setLastModifiedDate(LocalDateTime.now());
+	                                    return leaveBalanceRepository.save(leaveBalance).then();
+	                                });
+	                    }
+	                    return Mono.empty(); 
+	                } else {
+	                    return Mono.empty();
+	                }
+	            });
+	}
+
+
+	@Override
+	public Flux<LeaveHistoryVO> rejectLeaveByAccountHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: rejectLeaveByAccountHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 2).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(3);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+					      return leaveStatusRepository.save(leaveStatus)
+                                  .then(addLeaveBalanceForRejection(requests.getLeaveId(), requests.getUserId(), requests.getNoOfDays(), userProfile.getId()))
+                                  .thenReturn(requests);
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: rejectLeaveByAccountHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> rejectLeaveByIndiaHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: rejectLeaveByIndiaHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 3).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(3);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+					      return leaveStatusRepository.save(leaveStatus)
+                                  .then(addLeaveBalanceForRejection(requests.getLeaveId(), requests.getUserId(), requests.getNoOfDays(), userProfile.getId()))
+                                  .thenReturn(requests);
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: rejectLeaveByIndiaHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> rejectLeaveByHrHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: rejectLeaveByHrHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 4).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(3);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+					      return leaveStatusRepository.save(leaveStatus)
+                                  .then(addLeaveBalanceForRejection(requests.getLeaveId(), requests.getUserId(), requests.getNoOfDays(), userProfile.getId()))
+                                  .thenReturn(requests);
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: rejectLeaveByHrHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> approveCancelLeaveByManager(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: approveCancelLeaveByManager Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 1).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(4);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).flatMap(updatedApprovalStatus -> {
+							return leaveStatusRepository.findByLeaveIdAndApproverLevel(requests.getId(), 2)
+									.collectList().flatMap(nextApproverStatusList -> {
+										if (!nextApproverStatusList.isEmpty()) {
+											return Flux.fromIterable(nextApproverStatusList)
+													.flatMap(nextApproverStatus -> {
+														nextApproverStatus.setStatusId(5);
+														return leaveStatusRepository.save(nextApproverStatus)
+														.then(addLeaveBalanceForCancellation(requests.getId(),requests.getLeaveId(), requests.getUserId(), requests.getNoOfDays(), leaveStatus.getApproverLevel(), userProfile.getId()))
+;
+													}).then(Mono.just(requests));
+										} else {
+											return Mono.just(requests);
+										}
+									});
+						});
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: approveCancelLeaveByManager Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> approveCancelLeaveByAccountHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: approveCancelLeaveByAccountHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 2).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(4);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).flatMap(updatedApprovalStatus -> {
+							return leaveStatusRepository.findByLeaveIdAndApproverLevel(requests.getId(), 3)
+									.collectList().flatMap(nextApproverStatusList -> {
+										if (!nextApproverStatusList.isEmpty()) {
+											return Flux.fromIterable(nextApproverStatusList)
+													.flatMap(nextApproverStatus -> {
+														nextApproverStatus.setStatusId(5);
+														return leaveStatusRepository.save(nextApproverStatus)
+																.then(addLeaveBalanceForCancellation(requests.getId(),requests.getLeaveId(), requests.getUserId(), requests.getNoOfDays(), leaveStatus.getApproverLevel(), userProfile.getId()));
+
+													}).then(Mono.just(requests));
+										} else {
+											return Mono.just(requests);
+										}
+									});
+						});
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: approveCancelLeaveByAccountHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> approveCancelLeaveByIndiaHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: approveCancelLeaveByIndiaHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 3).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(4);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).flatMap(updatedApprovalStatus -> {
+							return leaveStatusRepository.findByLeaveIdAndApproverLevel(requests.getId(), 4)
+									.collectList().flatMap(nextApproverStatusList -> {
+										if (!nextApproverStatusList.isEmpty()) {
+											return Flux.fromIterable(nextApproverStatusList)
+													.flatMap(nextApproverStatus -> {
+														nextApproverStatus.setStatusId(5);
+														return leaveStatusRepository.save(nextApproverStatus)
+																.then(addLeaveBalanceForCancellation(requests.getId(),requests.getLeaveId(), requests.getUserId(), requests.getNoOfDays(), leaveStatus.getApproverLevel(), userProfile.getId()));
+
+													}).then(Mono.just(requests));
+										} else {
+											return Mono.just(requests);
+										}
+									});
+						});
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: approveCancelLeaveByIndiaHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> approveCancelLeaveByHrHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: approveCancelLeaveByHrHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 4).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(4);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus)
+								.then(addLeaveBalanceForCancellation(requests.getId(),requests.getLeaveId(), requests.getUserId(), requests.getNoOfDays(), leaveStatus.getApproverLevel(), userProfile.getId()))
+								.then(Mono.just(requests));
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: approveCancelLeaveByHrHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> rejectCancelLeaveByManager(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: rejectCancelLeaveByManager Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 1).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(7);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).then(Mono.just(requests));
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: rejectCancelLeaveByManager Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> rejectCancelLeaveByAccountHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: rejectCancelLeaveByAccountHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 2).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(7);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).then(Mono.just(requests));
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: rejectCancelLeaveByAccountHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> rejectCancelLeaveByIndiaHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: rejectCancelLeaveByIndiaHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 3).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(7);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).then(Mono.just(requests));
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: rejectCancelLeaveByIndiaHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> rejectCancelLeaveByHrHead(List<LeaveHistoryVO> leaveHistoryVOs, String empcode) {
+		LOGGER.info("LeaveHistoryServiceImpl: rejectCancelLeaveByHrHead Started");
+
+		Mono<UserProfileVO> userResponseMono = webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMap(response -> {
+					if (response != null && response.getData() != null) {
+						return Mono.just(response.getData());
+					} else {
+						return Mono.empty();
+					}
+				});
+
+		return Flux.fromIterable(leaveHistoryVOs).flatMap(requests -> leaveStatusRepository
+				.findByLeaveIdAndApproverLevel(requests.getId(), 4).flatMap(leaveStatus -> {
+					leaveStatus.setStatusId(7);
+					leaveStatus.setApproverComment(requests.getApproverComment());
+					leaveStatus.setLastModifiedDate(LocalDateTime.now());
+					return userResponseMono.flatMap(userProfile -> {
+						leaveStatus.setLastModifiedBy(userProfile.getId());
+						return leaveStatusRepository.save(leaveStatus).then(Mono.just(requests));
+					}).switchIfEmpty(Mono.defer(() -> {
+						LOGGER.error("User not found for empcode: {}", empcode);
+						return Mono.error(new RuntimeException("User not found"));
+					}));
+				})).doOnComplete(() -> LOGGER.info("LeaveHistoryServiceImpl: rejectCancelLeaveByHrHead Completed"));
+	}
+
+	@Override
+	public Flux<LeaveHistoryVO> getAllLeaveForApprover(String empcode) {
+		return webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMapMany(userResponse -> {
+					UserProfileVO user = userResponse.getData();
+					Flux<LeaveStatus> leaveStatusFlux = leaveStatusRepository.findByApproverIdAndStatusId(user.getId(),
+							1);
+					return leaveStatusFlux
+							.flatMap(leaveStatus -> leaveHistoryRepository.findById(leaveStatus.getLeaveId())
+									.flatMap(leaveHistory -> statusMasterRepository.findById(leaveStatus.getStatusId())
+											.flatMap(statusMaster -> leaveSubCategoryMasterRepository
+													.findById(leaveHistory.getLeaveId()).flatMap(leaveSubCategory -> {
+														LeaveHistoryVO leaveHistoryVO = commonMapper
+																.mapLeaveHistoryFromBO(leaveHistory);
+														leaveHistoryVO.setUsername(
+																user.getFirstName() + " " + user.getLastName());
+														leaveHistoryVO.setLeaveStatus(statusMaster.getStatusName());
+														leaveHistoryVO.setLeaveSubCategory(
+																leaveSubCategory.getLeaveSubCategory());
+														return Mono.just(leaveHistoryVO);
+													}))));
+				});
+	}
+	
+	@Override
+	public Flux<LeaveHistoryVO> getAllLeaveForApproverWithPendingAndApprovedStatus(String empcode) {
+		return webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMapMany(userResponse -> {
+					UserProfileVO user = userResponse.getData();
+					  Flux<LeaveStatus> leaveStatusFlux = Flux.merge(
+		                        leaveStatusRepository.findByApproverIdAndStatusId(user.getId(), 1),
+		                        leaveStatusRepository.findByApproverIdAndStatusId(user.getId(), 2)
+		                );
+					return leaveStatusFlux
+							.flatMap(leaveStatus -> leaveHistoryRepository.findById(leaveStatus.getLeaveId())
+									.flatMap(leaveHistory -> statusMasterRepository.findById(leaveStatus.getStatusId())
+											.flatMap(statusMaster -> leaveSubCategoryMasterRepository
+													.findById(leaveHistory.getLeaveId()).flatMap(leaveSubCategory -> {
+														LeaveHistoryVO leaveHistoryVO = commonMapper
+																.mapLeaveHistoryFromBO(leaveHistory);
+														leaveHistoryVO.setUsername(
+																user.getFirstName() + " " + user.getLastName());
+														leaveHistoryVO.setLeaveStatus(statusMaster.getStatusName());
+														leaveHistoryVO.setLeaveSubCategory(
+																leaveSubCategory.getLeaveSubCategory());
+														return Mono.just(leaveHistoryVO);
+													}))));
+				});
+	}
+	
+	
+	@Override
+	public Flux<LeaveHistoryVO> getAllCancelLeaveForApprover(String empcode) {
+		return webClientBuilder.build().get()
+				.uri(Constants.USER_SERVICE_URL + "/api/user/get-user-by-empCode/" + empcode).retrieve()
+				.bodyToMono(UserResponse.class).flatMapMany(userResponse -> {
+					UserProfileVO user = userResponse.getData();
+					Flux<LeaveStatus> leaveStatusFlux = leaveStatusRepository.findByApproverIdAndStatusId(user.getId(),
+							5);
+					return leaveStatusFlux
+							.flatMap(leaveStatus -> leaveHistoryRepository.findById(leaveStatus.getLeaveId())
+									.flatMap(leaveHistory -> statusMasterRepository.findById(leaveStatus.getStatusId())
+											.flatMap(statusMaster -> leaveSubCategoryMasterRepository
+													.findById(leaveHistory.getLeaveId()).flatMap(leaveSubCategory -> {
+														LeaveHistoryVO leaveHistoryVO = commonMapper
+																.mapLeaveHistoryFromBO(leaveHistory);
+														leaveHistoryVO.setUsername(
+																user.getFirstName() + " " + user.getLastName());
+														leaveHistoryVO.setLeaveStatus(statusMaster.getStatusName());
+														leaveHistoryVO.setLeaveSubCategory(
+																leaveSubCategory.getLeaveSubCategory());
+														return Mono.just(leaveHistoryVO);
+													}))));
+				});
+	}
+
+}

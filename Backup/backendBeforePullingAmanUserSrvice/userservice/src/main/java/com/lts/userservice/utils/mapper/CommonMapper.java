@@ -1,0 +1,36 @@
+package com.lts.userservice.utils.mapper;
+
+import org.mapstruct.Mapper;
+
+import com.lts.userservice.domain.DisplayMode;
+import com.lts.userservice.domain.Menu;
+import com.lts.userservice.domain.Role;
+import com.lts.userservice.domain.SubMenu;
+import com.lts.userservice.domain.UserProfile;
+import com.lts.userservice.modal.DisplayModeVO;
+import com.lts.userservice.modal.MenuVO;
+import com.lts.userservice.modal.RoleVO;
+import com.lts.userservice.modal.SubMenuVO;
+import com.lts.userservice.modal.UserProfileVO;
+
+@Mapper(componentModel = "spring")
+public interface CommonMapper {
+
+	Menu mapFromMenuVO(MenuVO menuVO);
+
+	MenuVO mapFromMenuBO(Menu menu);
+
+	MenuVO mapToMenuVO(Menu savedMenu);
+
+	Role mapFromRoleVO(RoleVO roleVO);
+
+	SubMenuVO mapToSubMenuVO(SubMenu savedSubMenu);
+
+	SubMenu mapFromSubMenuVO(SubMenuVO subMenuVO);
+
+	UserProfileVO mapToUserProfileVO(UserProfile user);
+
+	DisplayModeVO mapFromDisplayModeBO(DisplayMode displayMode);
+
+
+}

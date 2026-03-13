@@ -1,0 +1,1327 @@
+import React, { useEffect, useState } from "react";
+import SearchableDropDown from "../CommonComponents/SearchableDropDown";
+import {
+  Button,
+  Card,
+  Col,
+  Form,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+  Row,
+  Table,
+} from "react-bootstrap";
+import { useForm } from "react-hook-form";
+import NotifyUser from "../Notifications/NotifyUser";
+import { appLables } from "../../LabelConfig";
+import axios from "axios";
+import END_POINT from "../../END_POINT";
+import AgGrid from "../AgGrid/AgGrid";
+import Spinner from "../Spinner/Spinner";
+import ReactDatePicker from "react-datepicker";
+import MultiSelectDropDown from "../CommonComponents/MultiSelectDropDown";
+
+function ApplyLeaves() {
+  const [leaveCategory, setleaveCategory] = useState("");
+  const [leaveType, setleaveType] = useState("");
+  const [leaveDescription, setleaveDescription] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [fromDateDisplay, setFromDateDisplay] = useState("");
+  const [toDateDisplay, setToDateDisplay] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [approvingAuthority, setApprovingAuthority] = useState("");
+  const [leaveCategoryList, setLeaveCategoryList] = useState([]);
+  const [leaveTypeList, setLeaveTypeList] = useState([]);
+  const [approvingAuthorityList, setApprovingAuthorityList] = useState([]);
+  const [approvingAuthorityListLevel1, setApprovingAuthorityListLevel1] =
+    useState([]);
+  const [approvingAuthorityListLevel2, setApprovingAuthorityListLevel2] =
+    useState([]);
+  const [approvingAuthorityListLevel3, setApprovingAuthorityListLevel3] =
+    useState([]);
+  const [approvingAuthorityListLevel4, setApprovingAuthorityListLevel4] =
+    useState([]);
+  const [selectedScopesForLevel1, setSelectedScopesForLevel1] = useState([]);
+  const [selectedScopesForLevel2, setSelectedScopesForLevel2] = useState([]);
+  const [selectedScopesForLevel3, setSelectedScopesForLevel3] = useState([]);
+  const [selectedScopesForLevel4, setSelectedScopesForLevel4] = useState([]);
+  const [holidayDates, setHolidayDates] = useState([]);
+  const [selectedLeaveType, setSelectedLeaveType] = useState({});
+  const [rowData, setRowData] = useState();
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [confirmationModal, setConfirmationModal] = useState(false);
+  const [confirmationModalFor0Balance, setConfirmationModalFor0Balance] = useState(false);
+  const [selectedApprovingAuthority, setSelectedApprovingAuthority] = useState(
+    {}
+  );
+  const { handleSubmit } = useForm({});
+  const maxLength = 5000;
+  const [load, setLoad] = useState(false);
+  const [errorFields, setErrorFields] = useState({});
+  const [constantValue, setConstantValue] = useState(0);
+  const [balanceForLeaveType, setBalanceForLeaveType] = useState();
+  const [balanceLeaveList, setBalanceLeaveList] = useState([]);
+  const [level1AuthError, setlevel1AuthError] = useState(false);
+  const [level2AuthError, setlevel2AuthError] = useState(false);
+  const [level3AuthError, setlevel3AuthError] = useState(false);
+  const [level4AuthError, setlevel4AuthError] = useState(false);
+  const [statusDetailsModal, setStatusDetailsModal] = useState(false);
+  const [statusDetails, setStatusDetails] = useState([]);
+
+  const columnDefs = [
+    {
+      headerName: appLables.generic.labels.leaveType,
+      field: "leaveSubCategory",
+      tooltipField: "leaveType.leaveSubCategory",
+    },
+    {
+      headerName: appLables.applyLeaves.labels.appliedDate,
+      field: "appliedDate",
+      tooltipField: "appliedDate",
+    },
+    {
+      headerName: appLables.generic.labels.fromDate,
+      field: "fromDate",
+      tooltipField: "fromDate",
+    },
+    {
+      headerName: appLables.generic.labels.toDate,
+      field: "toDate",
+      tooltipField: "toDate",
+    },
+    {
+      headerName: appLables.generic.labels.noOfDays,
+      field: "noOfDays",
+      tooltipField: "noOfDays",
+    },
+    {
+      headerName: appLables.generic.labels.leaveDesc,
+      field: "leaveDesc",
+      tooltipField: "leaveDesc",
+    },
+    {
+      headerName: "View Approvers",
+      cellRenderer: (params) => {
+        return (
+          <div>
+            <i
+              class="fa fa-info"
+              style={{ marginRight: "20px", cursor: "pointer" }}
+              aria-hidden="true"
+              onClick={(e) => {
+                setStatusDetails(params.data.leaveStatusFlux)
+                setStatusDetailsModal(true);
+              }}
+            ></i>
+          </div>
+        );
+      },
+    },
+  ];
+
+  useEffect(() => {
+    const getAllLeaveCategory = async () => {
+      await axios
+        .get(`${END_POINT.ltsLeaveURL}/leave/get-all-leave-category`)
+        .then((response) => {
+          setLeaveCategoryList(response.data.data);
+        })
+        .catch((error) => console.log(error));
+    };
+    getAllLeaveCategory();
+  }, []);
+
+  useEffect(() => {
+    const getHolidayByLocation = async () => {
+      //   try {
+      //     const response = await axios.get(
+      //       `${END_POINT.ltsURL}/holiday/get-holidays-by-location/BANGALORE`
+      //     );
+      //     const holidays = response.data.data;
+      //     const holidayDatesArray = holidays.map(
+      //       (holiday) => holiday.holidayDate
+      //     );
+      //     setHolidayDates(holidayDatesArray);
+      //   } catch (error) {
+      //     console.error(error);
+      //   }
+    };
+    // getHolidayByLocation();
+  }, []);
+
+  // useEffect(() => {
+  //   const getAllApprovingAuthorities = async () => {
+  //     await axios
+  //       .get(
+  //         `${END_POINT.ltsLeaveURL}/user/getApprovingManagerByUserName/sgupta@gmail.com`
+  //       )
+  //       .then((response) => {
+  //         setApprovingAuthorityList(response.data.data);
+  //       })
+  //       .catch((error) => console.log(error));
+  //   };
+  //   getAllApprovingAuthorities();
+  // }, []);
+
+  useEffect(() => {
+    const getAllApprovingAuthorities = async () => {
+      await axios
+        .get(
+          `${END_POINT.ltsUserURL}/api/user-approver/get-all-user-approver/${localStorage.getItem("LoggedInUser")}`
+        )
+        .then((response) => {
+          if (response.data.data.approverLevel1 != null) {
+            const userdata = response.data.data.approverLevel1.map((item) => ({
+              label: item.firstName,
+              value: item.id,
+            }));
+            setApprovingAuthorityListLevel1(userdata);
+          }
+          if (response.data.data.approverLevel2 != null) {
+            const userdata = response.data.data.approverLevel2.map((item) => ({
+              label: item.firstName,
+              value: item.id,
+            }));
+            setApprovingAuthorityListLevel2(userdata);
+          }
+          if (response.data.data.approverLevel3 != null) {
+            const userdata = response.data.data.approverLevel3.map((item) => ({
+              label: item.firstName,
+              value: item.id,
+            }));
+            setApprovingAuthorityListLevel3(userdata);
+          }
+          if (response.data.data.approverLevel4 != null) {
+            const userdata = response.data.data.approverLevel4.map((item) => ({
+              label: item.firstName,
+              value: item.id,
+            }));
+            setApprovingAuthorityListLevel4(userdata);
+          }
+        })
+        .catch((error) => console.log(error));
+    };
+    getAllApprovingAuthorities();
+  }, []);
+
+  useEffect(() => {
+    const getAllApprovalLevel = async () => {
+      await axios
+        .get(
+          `${END_POINT.ltsLeaveURL}/leave/get-leave-approval-constant/LEAVE/LEAVE_APPROVAL_LEVEL`
+        )
+        .then((response) => {
+          console.log(response.data.data.constantValue);
+          if (response.data.data != null) {
+            setConstantValue(response.data.data.constantValue);
+          }
+        })
+        .catch((error) => console.log(error));
+    };
+    getAllApprovalLevel();
+  }, []);
+
+  useEffect(() => {
+    const fetchUserDetails = async () => {
+      setIsLoading(true);
+      await axios
+        .get(`${END_POINT.ltsLeaveURL}/leave/get-all-leave-of-user1/${localStorage.getItem("LoggedInUser")}`)
+        .then((response) => {
+          console.log(response.data.data,230)
+          setRowData(response.data.data);
+        });
+      setIsLoading(false);
+    };
+    fetchUserDetails();
+  }, [load]);
+
+  const handleScopeSelectForLevel1 = (selectedOptions) => {
+    setSelectedScopesForLevel1(selectedOptions);
+    setlevel1AuthError(false);
+  };
+
+  const handleScopeSelectForLevel2 = (selectedOptions) => {
+    setSelectedScopesForLevel2(selectedOptions);
+    setlevel2AuthError(false);
+  };
+
+  const handleScopeSelectForLevel3 = (selectedOptions) => {
+    setSelectedScopesForLevel3(selectedOptions);
+    setlevel3AuthError(false);
+  };
+
+  const handleScopeSelectForLevel4 = (selectedOptions) => {
+    setSelectedScopesForLevel4(selectedOptions);
+    setlevel4AuthError(false);
+  };
+
+  const handleLeaveSubmit = async () => {
+    if (validateForm()) {
+      let level1 = selectedScopesForLevel1.map((item) => item.value);
+      let level2 = selectedScopesForLevel2.map((item) => item.value);
+      let level3 = selectedScopesForLevel3.map((item) => item.value);
+      let level4 = selectedScopesForLevel4.map((item) => item.value);
+      const data = {
+        leaveId: leaveType,
+        fromDate: fromDate,
+        toDate: toDate,
+        leaveDesc: leaveDescription,
+        managerId: level1,
+        accountHeadId: level2,
+        indiaHeadId: level3,
+        hrHeadId: level4,
+      };
+      console.log(data,276)
+      console.log(localStorage.getItem("LoggedInUser"))
+      setLoad(!load);
+      await axios
+        .post(
+          `${END_POINT.ltsLeaveURL}/leave/add-leave/${localStorage.getItem("LoggedInUser")}/${localStorage.getItem("LoggedInRole")}`,
+          data
+        )
+        .then((response) => {
+          console.log(response.data)
+          if (response.data.data.message === "Leave added successfully") {
+            NotifyUser(appLables.generic.labels.success, response.data.message);
+            setLoad(!load);
+            resetForm();
+            setLoad(load);
+          } else if (
+            response.data.data.message ===
+              "Insufficient leave balance to apply this leave" &&
+            (leaveType == 1 || leaveType == 2 || leaveType == 3)
+          ) {
+            if(balanceForLeaveType == 0 || balanceForLeaveType < 0 ){
+              setConfirmationModalFor0Balance(true);
+            }
+            else{
+              setConfirmationModal(true);
+            }
+          } else if (
+            response.data.data.message === "You have already taken this leave"
+          ) {
+            NotifyUser(appLables.generic.labels.warn, response.data.message);
+          } else if (
+            response.data.data.message ===
+            "Duration is greater than the duration allowed"
+          ) {
+            NotifyUser(appLables.generic.labels.warn, response.data.message);
+          } else {
+            NotifyUser(appLables.generic.labels.warn, response.data.message);
+          }
+          resetFormErrors();
+        })
+        .catch((error) => {
+          console.log(error);
+          NotifyUser(appLables.generic.labels.error, error);
+        });
+        setLoad(load);
+    }
+  };
+
+  const handleNegetiveLeaveAdd = async () => {
+    console.log("lll")
+    let level1 = selectedScopesForLevel1.map((item) => item.value);
+    let level2 = selectedScopesForLevel2.map((item) => item.value);
+    let level3 = selectedScopesForLevel3.map((item) => item.value);
+    let level4 = selectedScopesForLevel4.map((item) => item.value);
+    if (validateForm()) {
+      console.log("kkko")
+      const data = {
+        leaveId: leaveType,
+        fromDate: fromDate,
+        toDate: toDate,
+        leaveDesc: leaveDescription,
+        managerId: level1,
+        accountHeadId: level2,
+        indiaHeadId: level3,
+        hrHeadId: level4,
+      };
+      console.log(data)
+      await axios
+        .post(
+          `${END_POINT.ltsLeaveURL}/leave/add-negetive-leave/${localStorage.getItem("LoggedInUser")}/${localStorage.getItem("LoggedInRole")}`,
+          data
+        )
+        .then((response) => {
+          console.log(response.data.data.message)
+          if (response.data.data.message === "Leave applied successfully") {
+            NotifyUser(appLables.generic.labels.success, response.data.data.message);
+            resetForm();
+            setLoad(!load);
+          } else if (
+            response.data.data.message ===
+            "Insufficient negetive leave balance to apply this leave"
+          ) {
+            NotifyUser(appLables.generic.labels.warn, response.data.data.message);
+          } else {
+            NotifyUser(
+              appLables.generic.labels.error,
+              response.data.data.message
+            );
+          }
+          resetFormErrors();
+        })
+        .catch((error) => {
+          console.log(error);
+          NotifyUser(appLables.generic.labels.error, error);
+        });
+    }
+  };
+
+  const approvingAuthorityValidation = () => {
+    let isValid = true;
+    if (constantValue === 1 && selectedScopesForLevel1.length === 0) {
+      return (isValid = false);
+    } else if (
+      constantValue === 2 &&
+      (selectedScopesForLevel1.length === 0 ||
+        selectedScopesForLevel2.length === 0)
+    ) {
+      return (isValid = false);
+    } else if (
+      constantValue === 3 &&
+      (selectedScopesForLevel1.length === 0 ||
+        selectedScopesForLevel2.length === 0 ||
+        selectedScopesForLevel3.length === 0)
+    ) {
+      return (isValid = false);
+    } else if (
+      constantValue === 4 &&
+      (selectedScopesForLevel1.length === 0 ||
+        selectedScopesForLevel2.length === 0 ||
+        selectedScopesForLevel3.length === 0 ||
+        selectedScopesForLevel4.length === 0)
+    ) {
+      return (isValid = false);
+    } else {
+      return isValid;
+    }
+  };
+
+  const approvingAuthorityErrorHandler = () => {
+    if (constantValue === 1) {
+      if (selectedScopesForLevel1.length === 0) {
+        setlevel1AuthError(true);
+      }
+    } else if (constantValue === 2) {
+      if (selectedScopesForLevel1.length === 0) {
+        setlevel1AuthError(true);
+      }
+      if (selectedScopesForLevel2.length === 0) {
+        setlevel2AuthError(true);
+      }
+    } else if (constantValue === 3) {
+      if (selectedScopesForLevel1.length === 0) {
+        setlevel1AuthError(true);
+      }
+      if (selectedScopesForLevel2.length === 0) {
+        setlevel2AuthError(true);
+      }
+      if (selectedScopesForLevel3.length === 0) {
+        setlevel3AuthError(true);
+      }
+    } else {
+      if (selectedScopesForLevel1.length === 0) {
+        setlevel1AuthError(true);
+      }
+      if (selectedScopesForLevel2.length === 0) {
+        setlevel2AuthError(true);
+      }
+      if (selectedScopesForLevel3.length === 0) {
+        setlevel3AuthError(true);
+      }
+      if (selectedScopesForLevel4.length === 0) {
+        setlevel4AuthError(true);
+      }
+    }
+  };
+
+  const validateForm = () => {
+    let isValid = true;
+    let hasError = false;
+    let errorFields = {};
+    let authorityValidation = approvingAuthorityValidation();
+    if (
+      leaveCategory === "" ||
+      leaveType === "" ||
+      fromDateDisplay === "" ||
+      toDateDisplay === "" ||
+      leaveDescription === "" ||
+      authorityValidation === false
+    ) {
+      NotifyUser(
+        appLables.generic.labels.error,
+        "Please fill mandatory fields"
+      );
+
+      if (leaveCategory === "") {
+        errorFields.leaveCategory = true;
+      }
+      if (leaveType === "") {
+        errorFields.leaveType = true;
+      }
+      if (fromDateDisplay === "") {
+        errorFields.fromDateDisplay = true;
+      }
+      if (toDateDisplay === "") {
+        errorFields.toDateDisplay = true;
+      }
+      if (leaveDescription === "") {
+        errorFields.leaveDescription = true;
+      }
+      if (authorityValidation === false) {
+        approvingAuthorityErrorHandler();
+      }
+      isValid = false;
+    }
+
+    if (isValid) {
+      const yearPattern = /^(202[4-9]|[2-9]\d{3})$/;
+      const isFromDateYearValid = yearPattern.test(
+        new Date(fromDateDisplay).getFullYear().toString()
+      );
+      const isToDateYearValid = yearPattern.test(
+        new Date(toDateDisplay).getFullYear().toString()
+      );
+
+      if (!isFromDateYearValid && !isToDateYearValid) {
+        NotifyUser(appLables.generic.labels.error, "Please enter valid date");
+        errorFields.fromDateDisplay = true;
+        errorFields.toDateDisplay = true;
+        isValid = false;
+      } else if (!isFromDateYearValid) {
+        NotifyUser(appLables.generic.labels.error, "Please enter valid date");
+        errorFields.fromDateDisplay = true;
+        isValid = false;
+      } else if (!isToDateYearValid) {
+        NotifyUser(appLables.generic.labels.error, "Please enter valid date");
+        errorFields.toDateDisplay = true;
+        isValid = false;
+      }
+
+      if (isValid) {
+        const fromDate = new Date(fromDateDisplay);
+        const toDate = new Date(toDateDisplay);
+
+        if (fromDate > toDate) {
+          errorFields.toDateDisplay = true;
+          NotifyUser(
+            appLables.generic.labels.error,
+            "ToDate should be greater than or equal to FromDate"
+          );
+          isValid = false;
+        }
+      }
+    }
+
+    setError(hasError);
+    Object.keys(errorFields).forEach((fieldName) => {
+      const element = document.getElementById(fieldName);
+      if (element) {
+        if (errorFields[fieldName]) {
+          element.classList.add("error-border");
+        } else {
+          element.classList.remove("error-border");
+        }
+      }
+    });
+
+    return isValid;
+  };
+
+  const handleLeaveDescription = (text) => {
+    let flag = false;
+    if (text.length > maxLength) {
+      flag = true;
+    }
+    if (text.trim() !== "") {
+      setErrorFields({ ...errorFields, leaveDescription: false });
+      const element = document.getElementById("leaveDescription");
+      if (element) {
+        element.classList.remove("error-border");
+      }
+    }
+    setleaveDescription(text);
+    return flag;
+  };
+
+  const getLeaveCategoryOptionList = () => {
+    let optionsSource = [];
+    leaveCategoryList.map((leave) =>
+      optionsSource.push({
+        key: leave.id,
+        value: leave.id,
+        text: leave.leaveCategory,
+      })
+    );
+    return optionsSource;
+  };
+
+  const getLeaveTypeOptionList = () => {
+    let optionsSource = [];
+    leaveTypeList.map((leave) =>
+      optionsSource.push({
+        key: leave.id,
+        value: leave.id,
+        text: leave.leaveSubCategory,
+      })
+    );
+    return optionsSource;
+  };
+
+  const getApprovingAuthorityOptionList = () => {
+    let optionsSource = [];
+    approvingAuthorityList.map((authority) =>
+      optionsSource.push({
+        key: authority.id,
+        value: authority.id,
+        text: authority.firstName + " " + authority.lastName,
+      })
+    );
+    return optionsSource;
+  };
+
+  const getLeaveTypeByLeaveCategory = async (categoryId) => {
+    await axios
+      .get(
+        `${END_POINT.ltsLeaveURL}/leave/get-all-leave-sub-category-by-category/${categoryId}`
+      )
+      .then((response) => {
+        setLeaveTypeList(response.data.data);
+      })
+      .catch((error) => console.log(error));
+  };
+
+  const leaveCategoryHandler = (e, data) => {
+    if (data.value) {
+      setErrorFields({ ...errorFields, leaveCategory: false });
+      setleaveCategory(data.value);
+      getLeaveTypeByLeaveCategory(data.value);
+      // data.options.map((item) => {
+      //   if (item.value === data.value) {
+      //     getLeaveTypeByLeaveCategory(item.key);
+      //   }
+      // });
+    } else {
+      setLeaveTypeList([]);
+      setleaveCategory("");
+    }
+  };
+
+  const leaveTypeHandler = (e, data) => {
+    if (data.value) {
+      setErrorFields({ ...errorFields, leaveType: false });
+      setleaveType(data.value);
+      getLeaveBalanceForType();
+    } else {
+      setleaveType("");
+    }
+  };
+
+  const approvingAuthorityHandler = (e, data) => {
+    if (data.value) {
+      setErrorFields({ ...errorFields, approvingAuthority: false });
+    }
+    if (data.value) {
+      setApprovingAuthority(data.value);
+      // data.options.map((item) => {
+      //   if (item.value === data.value) {
+      //     setSelectedApprovingAuthority(item);
+      //   }
+      // });
+    } else {
+      setApprovingAuthority("");
+    }
+  };
+
+  const resetForm = (e) => {
+    setleaveCategory("");
+    setleaveType("");
+    setleaveDescription("");
+    setFromDateDisplay("");
+    setToDateDisplay("");
+    setSelectedScopesForLevel1("");
+    setSelectedScopesForLevel2("");
+    setSelectedScopesForLevel3("");
+    setSelectedScopesForLevel4("");
+    resetFormErrors();
+  };
+
+  const resetFormErrors = (e) => {
+    setErrorFields({
+      leaveCategory: false,
+      leaveType: false,
+      fromDateDisplay: false,
+      toDateDisplay: false,
+      leaveDescription: false,
+      approvingAuthority: false,
+    });
+    setlevel1AuthError(false);
+    setlevel2AuthError(false);
+    setlevel3AuthError(false);
+    setlevel4AuthError(false);
+    const fields = [
+      "leaveCategory",
+      "leaveType",
+      "fromDateDisplay",
+      "toDateDisplay",
+      "leaveDescription",
+      "approvingAuthority",
+    ];
+
+    fields.forEach((fieldName) => {
+      const element = document.getElementById(fieldName);
+      if (element) {
+        element.classList.remove("error-border");
+      }
+    });
+  };
+
+  const handleFromDateChange = (date) => {
+    if (date) {
+      setErrorFields({ ...errorFields, fromDateDisplay: false });
+    }
+    const inputDate = new Date(date);
+    const year = inputDate.getFullYear();
+    const month = String(inputDate.getMonth() + 1).padStart(2, "0");
+    const day = String(inputDate.getDate()).padStart(2, "0");
+    const formattedDate = `${year}-${month}-${day}`;
+    setFromDateDisplay(date);
+    setFromDate(formattedDate);
+  };
+
+  const handleToDateChange = (date) => {
+    if (date) {
+      setErrorFields({ ...errorFields, toDateDisplay: false });
+    }
+    const inputDate = new Date(date);
+    const year = inputDate.getFullYear();
+    const month = String(inputDate.getMonth() + 1).padStart(2, "0");
+    const day = String(inputDate.getDate()).padStart(2, "0");
+    const formattedDate = `${year}-${month}-${day}`;
+    setToDateDisplay(date);
+    setToDate(formattedDate);
+  };
+
+  const datesOneDayBefore = [];
+
+  for (const holiday of holidayDates) {
+    const date = new Date(holiday);
+    date.setDate(date.getDate() - 1);
+    datesOneDayBefore.push(date.toISOString().split("T")[0]);
+  }
+
+  const getLeaveBalanceForType = async () => {
+    try {
+      const response = await axios.get(
+        `${END_POINT.ltsLeaveURL}/leave/get-leave-balance/${localStorage.getItem("LoggedInUser")}`
+      );
+      setBalanceLeaveList(response.data.data);
+    } catch (error) {
+      console.error("Error fetching leave balance:", error);
+    }
+  };
+
+  useEffect(() => {
+    balanceLeaveList.map((item) => {
+      if (item.leaveId === leaveType) {
+        setBalanceForLeaveType(item.balanceLeave);
+      }
+      return null;
+    });
+  }, [balanceLeaveList, leaveType]);
+
+  const balanceLeaves = ()=>{
+    if(leaveCategory===1){
+      if(leaveType===1 || leaveType===2 || leaveType===3){
+        if(balanceForLeaveType!=null){
+            return true;
+        }
+        else return false;
+      }
+      else return false;
+    }
+    else return false;
+  }
+
+  return (
+    <div>
+      <Card className="me-2 mb-2">
+        <Card.Header className=" cardHeader">
+          <div className="cardHeading">
+            {appLables.applyLeaves.headings.applyLeaves}
+          </div>
+        </Card.Header>
+        <Card.Body>
+          <Card.Text className="px-2">
+            <Form onSubmit={handleSubmit(handleLeaveSubmit)}>
+              <Row className="mb-3">
+                <Col md={5}>
+                  <Row>
+                    <Col md={5}>
+                      <label>
+                        {appLables.applyLeaves.labels.leaveCategory}:
+                        <span className="classification_star">*</span>
+                      </label>
+                    </Col>
+                    <Col md={6}>
+                      <SearchableDropDown
+                        name="leaveCategory"
+                        id="leaveCategory"
+                        value={leaveCategory}
+                        options={getLeaveCategoryOptionList()}
+                        onChange={leaveCategoryHandler}
+                      />
+                    </Col>
+                  </Row>
+                </Col>
+                <Col md={5}>
+                  <Row>
+                    <Col md={5}>
+                      <label>
+                        {appLables.generic.labels.leaveType}:
+                        <span className="classification_star">*</span>
+                      </label>
+                    </Col>
+                    <Col md={6}>
+                      <SearchableDropDown
+                        name="leaveType"
+                        id="leaveType"
+                        value={leaveType}
+                        options={getLeaveTypeOptionList()}
+                        onChange={leaveTypeHandler}
+                      />
+                    </Col>
+                  </Row>
+                </Col>
+                {balanceLeaves() && (
+                  <Col md={2}>
+                    <Row>
+                      <Col>
+                        <label
+                          className={
+                            balanceForLeaveType > 0
+                              ? "positiveLeaveBalance"
+                              : "negativeLeaveBalance"
+                          }
+                        >
+                          Balance: {balanceForLeaveType}
+                        </label>
+                      </Col>
+                    </Row>
+                  </Col>
+                )}
+              </Row>
+              <Row className="mb-3">
+                <Col md={5}>
+                  <Row>
+                    <Col md={5}>
+                      <label>
+                        {appLables.generic.labels.fromDate}:
+                        <span className="classification_star">*</span>
+                      </label>
+                    </Col>
+                    <Col md={6}>
+                      <ReactDatePicker
+                        id="fromDateDisplay"
+                        selected={fromDateDisplay}
+                        onChange={handleFromDateChange}
+                        filterDate={(date) => {
+                          const isWeekend =
+                            date.getDay() === 0 || date.getDay() === 6;
+                          const formattedDate = date
+                            .toISOString()
+                            .split("T")[0];
+                          const isHoliday =
+                            datesOneDayBefore.includes(formattedDate);
+                          return !isWeekend && !isHoliday;
+                        }}
+                        className="custom-datepicker"
+                        placeholderText="dd/mm/yyyy"
+                        isClearable
+                        autoComplete="off"
+                      />
+                    </Col>
+                  </Row>
+                </Col>
+                <Col md={5}>
+                  <Row>
+                    <Col md={5}>
+                      <label>
+                        {appLables.generic.labels.toDate}:
+                        <span className="classification_star">*</span>
+                      </label>
+                    </Col>
+                    <Col md={6}>
+                      <ReactDatePicker
+                        id="toDateDisplay"
+                        selected={toDateDisplay}
+                        onChange={handleToDateChange}
+                        filterDate={(date) => {
+                          const isWeekend =
+                            date.getDay() === 0 || date.getDay() === 6;
+                          const formattedDate = date
+                            .toISOString()
+                            .split("T")[0];
+                          const isHoliday =
+                            datesOneDayBefore.includes(formattedDate);
+                          return !isWeekend && !isHoliday;
+                        }}
+                        className="custom-datepicker"
+                        placeholderText={"dd/mm/yyyy"}
+                        isClearable
+                        autoComplete="off"
+                        minDate={new Date(fromDateDisplay)}
+                      />
+                    </Col>
+                  </Row>
+                </Col>
+              </Row>
+              <Row className="mb-3">
+                <Col md={5}>
+                  <Row>
+                    <Col md={5}>
+                      <label>
+                        {appLables.generic.labels.leaveDesc}:
+                        <span className="classification_star">*</span>
+                      </label>
+                    </Col>
+                    <Col md={6}>
+                      <textarea
+                        placeholder="Enter leave description"
+                        id="leaveDescription"
+                        name="leaveDescription"
+                        value={leaveDescription}
+                        onChange={(e) => {
+                          handleLeaveDescription(e.target.value);
+                        }}
+                      ></textarea>
+                    </Col>
+                  </Row>
+                </Col>
+                {constantValue == 1 && (
+                  <Col md={5}>
+                    <Row>
+                      <Col md={5}>
+                        <label>
+                          {appLables.applyLeaves.labels.approvingAuthL1}:
+                          <span className="classification_star">*</span>
+                        </label>
+                      </Col>
+                      <Col md={6}>
+                        <MultiSelectDropDown
+                          className={
+                            level1AuthError ? "error-border-multi-select" : ""
+                          }
+                          options={approvingAuthorityListLevel1}
+                          updateSelection={handleScopeSelectForLevel1}
+                          selectedValues={selectedScopesForLevel1}
+                          hasSelectAll={true}
+                          disableSearch={true}
+                        />
+                      </Col>
+                    </Row>
+                  </Col>
+                )}
+
+                {constantValue == 2 && (
+                  <>
+                    <Col md={5}>
+                      <Row>
+                        <Col md={5}>
+                          <label>
+                            {appLables.applyLeaves.labels.approvingAuthL1}:
+                            <span className="classification_star">*</span>
+                          </label>
+                        </Col>
+                        <Col md={6}>
+                          <MultiSelectDropDown
+                            className={
+                              level1AuthError ? "error-border-multi-select" : ""
+                            }
+                            options={approvingAuthorityListLevel1}
+                            updateSelection={handleScopeSelectForLevel1}
+                            selectedValues={selectedScopesForLevel1}
+                            hasSelectAll={true}
+                            disableSearch={true}
+                          />
+                        </Col>
+                      </Row>
+                    </Col>
+                    <Form>
+                      <Row className="mb-3 mt-2">
+                        <Col md={5}>
+                          <Row>
+                            <Col md={5}>
+                              <label>
+                                {appLables.applyLeaves.labels.approvingAuthL2}:
+                                <span className="classification_star">*</span>
+                              </label>
+                            </Col>
+                            <Col md={6}>
+                              <MultiSelectDropDown
+                                className={
+                                  level2AuthError
+                                    ? "error-border-multi-select"
+                                    : ""
+                                }
+                                options={approvingAuthorityListLevel2}
+                                updateSelection={handleScopeSelectForLevel2}
+                                selectedValues={selectedScopesForLevel2}
+                                hasSelectAll={true}
+                                disableSearch={true}
+                              />
+                            </Col>
+                          </Row>
+                        </Col>
+                      </Row>
+                    </Form>
+                  </>
+                )}
+                {constantValue == 3 && (
+                  <>
+                    <Col md={5}>
+                      <Row>
+                        <Col md={5}>
+                          <label>
+                            {appLables.applyLeaves.labels.approvingAuthL1}:
+                            <span className="classification_star">*</span>
+                          </label>
+                        </Col>
+                        <Col md={6}>
+                          <MultiSelectDropDown
+                            className={
+                              level1AuthError ? "error-border-multi-select" : ""
+                            }
+                            options={approvingAuthorityListLevel1}
+                            updateSelection={handleScopeSelectForLevel1}
+                            selectedValues={selectedScopesForLevel1}
+                            hasSelectAll={true}
+                            disableSearch={true}
+                          />
+                        </Col>
+                      </Row>
+                    </Col>
+                    <Form>
+                      <Row className="mb-3 mt-2">
+                        <Col md={5}>
+                          <Row>
+                            <Col md={5}>
+                              <label>
+                                {appLables.applyLeaves.labels.approvingAuthL2}:
+                                <span className="classification_star">*</span>
+                              </label>
+                            </Col>
+                            <Col md={6}>
+                              <MultiSelectDropDown
+                                className={
+                                  level2AuthError
+                                    ? "error-border-multi-select"
+                                    : ""
+                                }
+                                options={approvingAuthorityListLevel2}
+                                updateSelection={handleScopeSelectForLevel2}
+                                selectedValues={selectedScopesForLevel2}
+                                hasSelectAll={true}
+                                disableSearch={true}
+                              />
+                            </Col>
+                          </Row>
+                        </Col>
+                        <Col md={5}>
+                          <Row>
+                            <Col md={5}>
+                              <label>
+                                {appLables.applyLeaves.labels.approvingAuthL3}:
+                                <span className="classification_star">*</span>
+                              </label>
+                            </Col>
+                            <Col md={6}>
+                              <MultiSelectDropDown
+                                className={
+                                  level3AuthError
+                                    ? "error-border-multi-select"
+                                    : ""
+                                }
+                                options={approvingAuthorityListLevel3}
+                                updateSelection={handleScopeSelectForLevel3}
+                                selectedValues={selectedScopesForLevel3}
+                                hasSelectAll={true}
+                                disableSearch={true}
+                              />
+                            </Col>
+                          </Row>
+                        </Col>
+                      </Row>
+                    </Form>
+                  </>
+                )}
+
+                {constantValue == 4 && (
+                  <>
+                    <Col md={5}>
+                      <Row>
+                        <Col md={5}>
+                          <label>
+                            {appLables.applyLeaves.labels.approvingAuthL1}:
+                            <span className="classification_star">*</span>
+                          </label>
+                        </Col>
+                        <Col md={6}>
+                          <MultiSelectDropDown
+                            className={
+                              level1AuthError ? "error-border-multi-select" : ""
+                            }
+                            options={approvingAuthorityListLevel1}
+                            updateSelection={handleScopeSelectForLevel1}
+                            selectedValues={selectedScopesForLevel1}
+                            hasSelectAll={true}
+                            disableSearch={true}
+                          />
+                        </Col>
+                      </Row>
+                    </Col>
+                    <Form>
+                      <Row className="mb-3 mt-2">
+                        <Col md={5}>
+                          <Row>
+                            <Col md={5}>
+                              <label>
+                                {appLables.applyLeaves.labels.approvingAuthL2}:
+                                <span className="classification_star">*</span>
+                              </label>
+                            </Col>
+                            <Col md={6}>
+                              <MultiSelectDropDown
+                                className={
+                                  level2AuthError
+                                    ? "error-border-multi-select"
+                                    : ""
+                                }
+                                options={approvingAuthorityListLevel2}
+                                updateSelection={handleScopeSelectForLevel2}
+                                selectedValues={selectedScopesForLevel2}
+                                hasSelectAll={true}
+                                disableSearch={true}
+                              />
+                            </Col>
+                          </Row>
+                        </Col>
+                        <Col md={5}>
+                          <Row>
+                            <Col md={5}>
+                              <label>
+                                {appLables.applyLeaves.labels.approvingAuthL3}:
+                                <span className="classification_star">*</span>
+                              </label>
+                            </Col>
+                            <Col md={6}>
+                              <MultiSelectDropDown
+                                className={
+                                  level3AuthError
+                                    ? "error-border-multi-select"
+                                    : ""
+                                }
+                                options={approvingAuthorityListLevel3}
+                                updateSelection={handleScopeSelectForLevel3}
+                                selectedValues={selectedScopesForLevel3}
+                                hasSelectAll={true}
+                                disableSearch={true}
+                              />
+                            </Col>
+                          </Row>
+                        </Col>
+                      </Row>
+                      <Row className="mb-3">
+                        <Col md={5}>
+                          <Row>
+                            <Col md={5}>
+                              <label>
+                                {appLables.applyLeaves.labels.approvingAuthL4}:
+                                <span className="classification_star">*</span>
+                              </label>
+                            </Col>
+                            <Col md={6}>
+                              <MultiSelectDropDown
+                                className={
+                                  level4AuthError
+                                    ? "error-border-multi-select"
+                                    : ""
+                                }
+                                options={approvingAuthorityListLevel4}
+                                updateSelection={handleScopeSelectForLevel4}
+                                selectedValues={selectedScopesForLevel4}
+                                hasSelectAll={true}
+                                disableSearch={true}
+                              />
+                            </Col>
+                          </Row>
+                        </Col>
+                      </Row>
+                    </Form>
+                  </>
+                )}
+              </Row>
+
+              <Row className="mb-1" style={{ textAlign: "right" }}>
+                <div>
+                  <button class="compoffApplyButton">
+                    {appLables.generic.buttons.apply}
+                  </button>
+                  &emsp;
+                  <button
+                    class="compoffResetButton "
+                    type="button"
+                    onClick={() => {
+                      resetForm();
+                    }}
+                  >
+                    {appLables.generic.buttons.reset}
+                  </button>
+                  &emsp;
+                </div>
+              </Row>
+              <hr />
+              <div className="applyLeaveTable">
+                <Card className="mt-3 me-2 mb-2">
+                  <Card.Header className="cardHeader">
+                    <div className="cardHeading">
+                      {appLables.leavesHistory.headings.leavesHistory}
+                    </div>
+                  </Card.Header>
+                  <Card.Body>
+                    <AgGrid
+                      height={window.innerHeight - 350}
+                      rows={rowData}
+                      columns={columnDefs}
+                      rowHeight={35}
+                      headerHeight={40}
+                      pagination={true}
+                      pageSize={5}
+                      showPageSize={true}
+                      showSearch={true}
+                      defaultColDef={{
+                        filter: true,
+                        sortable: true,
+                        cellStyle: { wordBreak: "break-word" },
+                        resizable: true,
+                        flex: 1,
+                        minWidth: 100,
+                        wrapText: true,
+                      }}
+                    />
+                  </Card.Body>
+                </Card>
+              </div>
+            </Form>
+          </Card.Text>
+        </Card.Body>
+      </Card>
+      <Modal
+        id="delete"
+        show={confirmationModal}
+        onHide={() => setConfirmationModal(false)}
+        centered
+      >
+        <ModalHeader>Apply Leave</ModalHeader>
+        <ModalBody className="p-3">
+          <text>
+          Your current balance is {balanceForLeaveType}. Would you like to take negetive leave?
+          </text>
+        </ModalBody>
+        <ModalFooter>
+          <Button
+            variant="primary"
+            className="mr-1 btn-xs"
+            onClick={(e) => {
+              handleNegetiveLeaveAdd();
+              setConfirmationModal(false);
+            }}
+          >
+            Yes
+          </Button>
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => setConfirmationModal(false)}
+          >
+            No
+          </Button>
+        </ModalFooter>
+      </Modal>
+      <Modal
+        id="delete"
+        show={confirmationModalFor0Balance}
+        onHide={() => setConfirmationModalFor0Balance(false)}
+        centered
+      >
+        <ModalHeader>Apply Leave</ModalHeader>
+        <ModalBody className="p-3">
+          <text>
+            You have insufficient leave balance for this leave type. Applying
+            leave will lead to a negative balance. Do you still want to apply?
+          </text>
+        </ModalBody>
+        <ModalFooter>
+          <Button
+            variant="primary"
+            className="mr-1 btn-xs"
+            onClick={(e) => {
+              handleNegetiveLeaveAdd();
+              setConfirmationModalFor0Balance(false);
+            }}
+          >
+            Yes
+          </Button>
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => setConfirmationModalFor0Balance(false)}
+          >
+            No
+          </Button>
+        </ModalFooter>
+      </Modal>
+      <Modal
+        show={statusDetailsModal}
+        onHide={() => {
+          setStatusDetailsModal(false);
+        }}
+        centered
+      >
+        <ModalHeader closeButton>Approver Details</ModalHeader>
+        <ModalBody
+          className="p-3"
+          style={{ maxHeight: "20rem", overflowY: "auto" }}
+        >
+          {statusDetails.length !== 0 ? (
+            <Table className="mt-2" striped bordered>
+              <tbody>
+                <tr>
+                  <th>Approver Name</th>
+                  <th>Status</th>
+                  <th>Approver Comment</th>
+                </tr>
+                {statusDetails.map((item) => (
+                  <tr>
+                    <td>{item.approverName}</td>
+                    <td>{item.status}</td>
+                    <td>{item.approverComment}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          ) : (
+            <text>No approver assigned!</text>
+          )}
+        </ModalBody>
+      </Modal>
+      <Spinner loading={isLoading} />
+    </div>
+  );
+}
+
+export default ApplyLeaves;

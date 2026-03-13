@@ -1,0 +1,237 @@
+import React from "react";
+import { useEffect, useState } from "react";
+import SearchableDropDown from "../CommonComponents/SearchableDropDown";
+import {
+  Button,
+  Card,
+  Col,
+  Form,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+  Row,
+  Table,
+} from "react-bootstrap";
+import { useForm } from "react-hook-form";
+import NotifyUser from "../Notifications/NotifyUser";
+import { appLables } from "../../LabelConfig";
+import axios from "axios";
+import END_POINT from "../../END_POINT";
+import AgGrid from "../AgGrid/AgGrid";
+import Spinner from "../Spinner/Spinner";
+import MultiSelectDropDown from "../CommonComponents/MultiSelectDropDown";
+import { format, parseISO } from "date-fns";
+import CustomReactDatePicker from "../CommonComponents/CustomReactDatePicker";
+
+function UploadHoliday() {
+  const [holidayYear, setHolidayYear] = useState("");
+  const [selectedFile, setSelectedFile] = useState("");
+  const [errorFields, setErrorFields] = useState({});
+
+  const { handleSubmit } = useForm({});
+
+  const handleFileChange = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      const fileName = file.name.toLowerCase();
+      if (fileName.endsWith(".xls") || fileName.endsWith(".xlsx")) {
+        setSelectedFile(file);
+      } else {
+        alert("Please upload a valid Excel file (.xls or .xlsx).");
+        e.target.value = null;
+      }
+    }
+  };
+
+  const handleHolidayYear = (e) => {
+    if (e.target.value.length != "") {
+      setErrorFields({ ...errorFields, holidayYear: false });
+      const element = document.getElementById("holidayYear");
+      if (element) {
+        element.classList.remove("error-border");
+      }
+
+      const inputYear = e.target.value;
+      if (/^[0-9]{0,4}$/.test(inputYear)) {
+        setHolidayYear(inputYear);
+      }
+    }
+  };
+
+  const resetForm = () => {
+    setHolidayYear("");
+    setSelectedFile("");
+    const fileInput = document.getElementById("fileInput");
+    if (fileInput) {
+      fileInput.value = "";
+    }
+    resetFormErrors();
+  };
+
+  const resetFormErrors = (e) => {
+    setErrorFields({
+      holidayYear: false,
+      selectedFile: false,
+    });
+    const fields = ["holidayYear", "selectedFile"];
+
+    fields.forEach((fieldName) => {
+      const element = document.getElementById(fieldName);
+      if (element) {
+        element.classList.remove("error-border");
+      }
+    });
+  };
+
+  const handleHolidaySubmit = async () => {
+    if (validateForm()) {
+      const formData = new FormData();
+      //   data.append("year", holidayYear);
+      formData.append("file", selectedFile);
+      formData.forEach((value, key) => {
+        console.log(`${key}: ${value}`);
+      });
+
+      try {
+        const response = await axios.post(
+          `${END_POINT.holidayURL}/holiday/product/upload`,
+          formData,
+          {
+            headers: {
+              "Content-Type": "multipart/form-data",
+            },
+          }
+        );
+
+        console.log(response.data);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
+
+  const validateForm = () => {
+    const errorFields = {
+      holidayYear: false,
+      selectedFile: false,
+    };
+    let errorMessage = "";
+
+    if (!holidayYear || !selectedFile) {
+      errorMessage = "Please enter mandatory fields.";
+      Object.assign(errorFields, { holidayYear: true, selectedFile: true });
+    } else {
+      if (!/^[0-9]{4}$/.test(holidayYear)) {
+        errorMessage = "Please enter a valid 4-digit year.";
+        errorFields.holidayYear = true;
+      }
+
+      if (!selectedFile) {
+        errorMessage = "Please select a valid Excel file (.xls or .xlsx).";
+        errorFields.selectedFile = true;
+      }
+    }
+
+    if (errorMessage) {
+      NotifyUser(appLables.generic.labels.error, errorMessage);
+    }
+
+    Object.keys(errorFields).forEach((fieldName) => {
+      const element = document.getElementById(fieldName);
+      if (element) {
+        element.classList.toggle("error-border", errorFields[fieldName]);
+      }
+    });
+
+    return !errorMessage;
+  };
+
+  const onlyNumbers = (e) => {
+    const charCode = e.which || e.keyCode;
+    if (!(charCode >= 48 && charCode <= 57) && charCode !== 8) {
+      e.preventDefault();
+    }
+  };
+
+  return (
+    <div>
+      <Card className="me-2 mb-2">
+        <Card.Header className=" cardHeader">
+          <div className="cardHeading">
+            {appLables.holiday.headings.uploadHoliday}
+          </div>
+        </Card.Header>
+        <Card.Body>
+          <Card.Text className="px-2">
+            <Form onSubmit={handleSubmit(handleHolidaySubmit)}>
+              <Row className="mb-3">
+                <Col md={6}>
+                  <Row>
+                    <Col md={3}>
+                      <label>
+                        {appLables.holiday.labels.year}:
+                        <span className="classification_star">*</span>
+                      </label>
+                    </Col>
+                    <Col md={8}>
+                      <input
+                        type="text"
+                        id="holidayYear"
+                        name="holidayYear"
+                        placeholder="Enter a 4-digit numeric year"
+                        onKeyPress={(e) => onlyNumbers(e)}
+                        value={holidayYear}
+                        onChange={handleHolidayYear}
+                        pattern="[0-9]{0,4}"
+                        title="Please enter a valid 4-digit year"
+                      />
+                    </Col>
+                  </Row>
+                </Col>
+                <Col md={6}>
+                  <Row>
+                    <Col md={12}>
+                      <input
+                        id="fileInput"
+                        className="custom-file-input"
+                        type="file"
+                        accept=".xls, .xlsx"
+                        onChange={handleFileChange}
+                      />
+                    </Col>
+                  </Row>
+                </Col>
+              </Row>
+              <Row style={{ textAlign: "right" }}>
+                <div>
+                  <button
+                    class="compoffApplyButton"
+                    onClick={() => {
+                      // setCreateButtonClicked(true);
+                    }}
+                  >
+                    {appLables.generic.buttons.upload}
+                  </button>
+                  &emsp;
+                  <button
+                    class="compoffResetButton "
+                    type="button"
+                    onClick={() => {
+                      resetForm();
+                    }}
+                  >
+                    {appLables.generic.buttons.reset}
+                  </button>
+                  &emsp;
+                </div>
+              </Row>
+            </Form>
+          </Card.Text>
+        </Card.Body>
+      </Card>
+    </div>
+  );
+}
+
+export default UploadHoliday;

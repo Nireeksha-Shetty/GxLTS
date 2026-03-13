@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration status="DEBUG">
+    <Appenders>
+        <Console name="LogToConsole" target="SYSTEM_OUT">
+            <PatternLayout pattern="%d{HH:mm:ss.SSS} [%t] %-5level %logger{36} - %msg%n"/>
+        </Console>
+        <File name="appLogFile" fileName="E:/GXAPP/GX_PLAN/QA/Logs/gx_plan_app.log">
+            <PatternLayout>
+                <Pattern>%d %p %c{1.} [%t] %m%n</Pattern>
+            </PatternLayout>
+        </File>
+        <File name="springLogFile" fileName="E:/GXAPP/GX_PLAN/QA/Logs/gx_plan_spring.log">
+            <PatternLayout>
+                <Pattern>%d %p %c{1.} [%t] %m%n</Pattern>
+            </PatternLayout>
+        </File>
+        
+         <File name="dataLogFile" fileName="E:/GXAPP/GX_PLAN/QA/Logs/gx_plan_data.log">
+            <PatternLayout>
+                <Pattern>%d %p %c{1.} [%t] %m%n</Pattern>
+            </PatternLayout>
+        </File>
+        
+    </Appenders>
+    <Loggers>
+        <Logger name="com.galaxe" level="debug" additivity="false">
+            <AppenderRef ref="appLogFile"/>
+            <AppenderRef ref="LogToConsole"/>
+        </Logger>
+      
+        
+         <Logger name="org.hibernate" level="trace" additivity="false">
+            <AppenderRef ref="dataLogFile"/>
+            <AppenderRef ref="LogToConsole"/>
+        </Logger>
+        <Root level="error">
+            <AppenderRef ref="appLogFile"/>
+            <AppenderRef ref="LogToConsole"/>
+        </Root>
+    </Loggers>
+</Configuration>
